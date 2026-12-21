@@ -15,9 +15,7 @@ function Invoke-PaiBuildCommand {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
 }
 $build = Join-Path $PSScriptRoot "build"
-$classes = Join-Path $build "classes"
-$dex = Join-Path $build "dex"
-New-Item -ItemType Directory -Force -Path $build,$classes,$dex | Out-Null
+New-Item -ItemType Directory -Force -Path $build | Out-Null
 # Use a fresh temporary directory for every build to avoid stale class files.
 $work = Join-Path $build ([Guid]::NewGuid().ToString("N"))
 $classes = Join-Path $work "classes"
@@ -43,6 +41,10 @@ if (-not (Test-Path $key)) {
     Invoke-PaiBuildCommand "keytool" @("-genkeypair","-keystore",$key,"-storepass","android","-keypass","android","-alias","pai-dev","-keyalg","RSA","-keysize","2048","-validity","3650","-dname","CN=PAI Development")
 }
 $apk = Join-Path $build "PAI-Mobile-dev.apk"
-Invoke-PaiBuildCommand (Join-Path $tools "apksigner.bat") @("sign","--ks",$key,"--ks-key-alias","pai-dev","--ks-pass","pass:android","--key-pass","pass:android","--out",$apk,$aligned)
+Invoke-PaiBuildCommand (Join-Path $tools "apksigner.bat") @("sign","--v4-signing-enabled","false","--ks",$key,"--ks-key-alias","pai-dev","--ks-pass","pass:android","--key-pass","pass:android","--out",$apk,$aligned)
 Invoke-PaiBuildCommand (Join-Path $tools "apksigner.bat") @("verify","--verbose",$apk)
+$resolvedWork = (Resolve-Path -LiteralPath $work).Path
+if ((Split-Path -Parent $resolvedWork) -eq (Resolve-Path -LiteralPath $build).Path -and (Split-Path -Leaf $resolvedWork) -match '^[0-9a-f]{32}$') {
+    Remove-Item -LiteralPath $resolvedWork -Recurse -Force
+}
 Write-Output "Development APK: $apk"
