@@ -43,8 +43,4 @@ if (-not (Test-Path $key)) {
 $apk = Join-Path $build "PAI-Mobile-dev.apk"
 Invoke-PaiBuildCommand (Join-Path $tools "apksigner.bat") @("sign","--v4-signing-enabled","false","--ks",$key,"--ks-key-alias","pai-dev","--ks-pass","pass:android","--key-pass","pass:android","--out",$apk,$aligned)
 Invoke-PaiBuildCommand (Join-Path $tools "apksigner.bat") @("verify","--verbose",$apk)
-$resolvedWork = (Resolve-Path -LiteralPath $work).Path
-if ((Split-Path -Parent $resolvedWork) -eq (Resolve-Path -LiteralPath $build).Path -and (Split-Path -Leaf $resolvedWork) -match '^[0-9a-f]{32}$') {
-    Remove-Item -LiteralPath $resolvedWork -Recurse -Force
-}
 Write-Output "Development APK: $apk"

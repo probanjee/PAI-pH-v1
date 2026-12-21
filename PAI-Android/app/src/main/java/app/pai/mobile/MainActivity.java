@@ -13,6 +13,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -72,7 +73,7 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD); header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         Button settings = button("Settings"); header.addView(settings);
         root.addView(header);
-        avatar = new Avatar(); root.addView(avatar, -1, dp(150));
+        avatar = new Avatar(); root.addView(avatar, -1, dp(210));
         status = label("●  Ready", 14, CYAN); status.setGravity(Gravity.CENTER);
         root.addView(status, -1, dp(28));
         scroll = new ScrollView(this); messages = column();
@@ -86,6 +87,7 @@ public class MainActivity extends Activity {
         Button send = button("Send"); compose.addView(send);
         root.addView(compose);
         Button mic = button("🎙  Speak"); root.addView(mic, -1, dp(48));
+        Button aiCall = button("Prepare AI call"); root.addView(aiCall, -1, dp(48));
         setContentView(root);
         if (history.length() == 0) bubble("PAI", "Welcome. Try ‘help’, ‘time’, ‘date’ or ‘note: your text’.", false);
         for (int i = 0; i < history.length(); i++) {
@@ -98,6 +100,7 @@ public class MainActivity extends Activity {
             return false;
         });
         mic.setOnClickListener(v -> listen());
+        aiCall.setOnClickListener(v -> prepareCall());
         settings.setOnClickListener(v -> showSettings());
         speech = new TextToSpeech(this, code -> speechReady = code == TextToSpeech.SUCCESS);
     }
@@ -184,6 +187,39 @@ public class MainActivity extends Activity {
                 }).show())
             .setPositiveButton("Done", null).show();
     }
+    private void prepareCall() {
+        LinearLayout fields = column();
+        fields.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText number = new EditText(this);
+        number.setHint("Number, e.g. +15555550100");
+        number.setInputType(InputType.TYPE_CLASS_PHONE);
+        fields.addView(number);
+        EditText goal = new EditText(this);
+        goal.setHint("Call purpose");
+        goal.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        goal.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(500)});
+        fields.addView(goal);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Prepare AI call")
+            .setMessage("Share a request with the desktop launcher. This does not place a call.")
+            .setView(fields).setNegativeButton("Cancel", null)
+            .setPositiveButton("Share request", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String n = number.getText().toString().trim();
+            String g = goal.getText().toString().trim();
+            if (!n.matches("\\+[1-9]\\d{7,14}")) { number.setError("Enter an international number"); return; }
+            if (g.isEmpty()) { goal.setError("Enter a purpose"); return; }
+            org.json.JSONObject request = new org.json.JSONObject();
+            try { request.put("number", n); request.put("goal", g); }
+            catch (JSONException e) { return; }
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_TEXT, request.toString());
+            startActivity(Intent.createChooser(share, "Share call request"));
+            dialog.dismiss();
+        }));
+        dialog.show();
+    }
     @Override protected void onDestroy() {
         if (speech != null) { speech.stop(); speech.shutdown(); }
         super.onDestroy();
@@ -192,42 +228,72 @@ public class MainActivity extends Activity {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         String state = "Ready";
         Avatar() { super(MainActivity.this); }
-        void line(Canvas c, float x, float y, float a, float b) { c.drawLine(x,y,a,b,p); }
+        void ink(int color, float width) {
+            p.setStyle(Paint.Style.STROKE); p.setColor(color); p.setStrokeWidth(width);
+        }
+        void ring(Canvas c, float r) { c.drawCircle(0,0,r,p); }
+        void arc(Canvas c, float r, float start, float sweep) {
+            c.drawArc(-r,-r,r,r,start,sweep,false,p);
+        }
+        void tick(Canvas c, float angle, float a, float b) {
+            double t = Math.toRadians(angle);
+            c.drawLine((float)Math.cos(t)*a,(float)Math.sin(t)*a,
+                (float)Math.cos(t)*b,(float)Math.sin(t)*b,p);
+        }
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
-            float cx = getWidth()/2f, cy = getHeight()/2f;
-            float r = Math.min(getHeight()*0.43f, getWidth()*0.23f);
-            int glow = state.equals("Thinking") ? 0xffffc66d : state.equals("Speaking") ? 0xffffa75f : CYAN;
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(dp(1)); p.setColor(0xff24546c);
-            c.drawCircle(cx, cy, r*1.12f, p); c.drawCircle(cx, cy, r*1.23f, p);
-            p.setColor(glow); p.setAlpha(210);
-            Path face = new Path(); face.moveTo(cx, cy-r);
-            face.lineTo(cx+r*.72f,cy-r*.57f); face.lineTo(cx+r*.67f,cy+r*.35f);
-            face.lineTo(cx+r*.3f,cy+r*.82f); face.lineTo(cx,cy+r);
-            face.lineTo(cx-r*.3f,cy+r*.82f); face.lineTo(cx-r*.67f,cy+r*.35f);
-            face.lineTo(cx-r*.72f,cy-r*.57f); face.close(); c.drawPath(face,p);
-            line(c,cx,cy-r,cx,cy+r*.4f);
-            for (int sign : new int[]{-1,1}) {
-                float d = sign*r;
-                line(c,cx,cy-r*.62f,cx+d*.72f,cy-r*.57f);
-                line(c,cx+d*.72f,cy-r*.57f,cx,cy-r*.15f);
-                line(c,cx+d*.63f,cy-r*.2f,cx+d*.18f,cy-r*.06f);
-                line(c,cx+d*.18f,cy-r*.06f,cx+d*.5f,cy+r*.03f);
-                line(c,cx+d*.5f,cy+r*.03f,cx+d*.63f,cy-r*.2f);
-                line(c,cx+d*.67f,cy+r*.2f,cx,cy+r*.43f);
-                line(c,cx+d*.35f,cy+r*.58f,cx,cy+r*.65f);
-                p.setStyle(Paint.Style.FILL); c.drawCircle(cx+d*.43f,cy-r*.10f,dp(2),p);
-                p.setStyle(Paint.Style.STROKE);
+            c.drawColor(0xff020205);
+            float phase = (android.os.SystemClock.uptimeMillis()%16000L)/16000f;
+            float tilt = (float)Math.pow(Math.max(0, Math.sin((phase-.20)*Math.PI*2)), 2);
+            float radius = Math.min(getHeight()*.40f, getWidth()*.32f);
+            int save = c.save();
+            c.translate(getWidth()/2f,getHeight()/2f);
+            c.rotate(-26*tilt);
+            c.scale(radius*(1-.35f*tilt),radius);
+            int blue = state.equals("Thinking") ? 0xffffbd61 : state.equals("Speaking") ? 0xffffa45a : 0xff00d4ff;
+            // Dotted halo and the separated rear dial.
+            int rear = c.save();
+            c.translate(.28f*tilt,-.10f*tilt);
+            ink(0xff42677d,.008f); ring(c,1.08f);
+            for (int i=0;i<180;i++) tick(c,i*2,1.09f,1.105f);
+            ink(0xff80a8bc,.012f); ring(c,.99f);
+            for (int i=0;i<120;i++) {
+                ink(i%10==0 ? blue : 0xffa6c7d8,i%10==0 ? .023f : .009f);
+                tick(c,i*3,.92f,i%10==0 ? .98f : .95f);
             }
-            float phase = (android.os.SystemClock.uptimeMillis()%6000L)/6000f;
-            p.setColor(glow); p.setAlpha(180);
-            c.drawArc(cx-r*1.23f,cy-r*1.23f,cx+r*1.23f,cy+r*1.23f,phase*360,32,false,p);
-            for (int n=-9;n<=9;n++) {
-                float x = cx+n*r*.19f;
-                if (Math.abs(n)<7) continue;
-                float h = r*(.07f+.12f*(float)Math.abs(Math.sin(phase*12+n)));
-                line(c,x,cy-h,x,cy+h);
+            ink(blue,.026f); arc(c,1.015f,phase*360,42); arc(c,1.015f,phase*360+180,22);
+            c.restoreToCount(rear);
+            ink(0xff6c92aa,.009f); ring(c,.88f); ring(c,.83f);
+            int dial = c.save(); c.rotate(phase*180);
+            for (int i=0;i<144;i++) {
+                ink(i%12==0 ? blue : 0xffc5e5f4,i%12==0 ? .014f : .006f);
+                tick(c,i*2.5f,.84f,.875f);
             }
+            c.restoreToCount(dial);
+            ink(0xffd6ecf8,.022f);
+            arc(c,.75f,8,64); arc(c,.75f,116,43); arc(c,.75f,192,71); arc(c,.75f,290,42);
+            for (int i=0;i<4;i++) {
+                int bracket = c.save(); c.rotate(45+i*90);
+                ink(0xffd6ecf8,.025f);
+                c.drawLine(.77f,-.06f,.88f,-.06f,p);
+                c.drawLine(.77f,.02f,.88f,.02f,p);
+                c.restoreToCount(bracket);
+            }
+            int core = c.save(); c.rotate(-phase*360);
+            ink(blue,.065f); p.setAlpha(65); ring(c,.52f); ring(c,.45f);
+            ink(blue,.018f); ring(c,.52f); ring(c,.45f);
+            ink(0xffb9f4ff,.008f);
+            for (int i=0;i<96;i++) tick(c,i*3.75f,.55f,i%4==0 ? .63f : .59f);
+            ink(blue,.014f); arc(c,.67f,0,110); arc(c,.67f,145,95); arc(c,.67f,265,65);
+            c.restoreToCount(core);
+            ink(0xff6cb5cc,.006f); ring(c,.34f);
+            c.drawLine(-.4f,0,-.29f,0,p); c.drawLine(.29f,0,.4f,0,p);
+            c.drawLine(0,-.4f,0,-.29f,p); c.drawLine(0,.29f,0,.4f,p);
+            p.setStyle(Paint.Style.FILL); p.setColor(0xffe8faff);
+            p.setTypeface(Typeface.MONOSPACE); p.setTextAlign(Paint.Align.CENTER); p.setTextSize(.15f);
+            c.drawText("P.A.I.",0,.05f,p);
+            p.setTextSize(.052f); p.setColor(blue); c.drawText("CORE 01",0,.23f,p);
+            c.restoreToCount(save);
             if (isShown()) postInvalidateDelayed(33);
         }
     }

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PAI Android preview</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101722;color:#dce9f7;font:15px system-ui,sans-serif;min-height:100vh;display:grid;place-items:center}
+main{display:flex;gap:44px;align-items:center;padding:24px;max-width:900px}
+aside{max-width:320px}h1{font-size:30px;letter-spacing:-1px;margin:0 0 10px}p{color:#a8b8cb;line-height:1.55}
+button,input{font:inherit}button{cursor:pointer;color:#e0f0ff;background:#142238;border:0;border-radius:14px;padding:12px 15px}
+aside button{margin:4px 4px 4px 0;border:1px solid #34536c}button:focus-visible,input:focus-visible{outline:2px solid #65e8ff}
+.phone{width:390px;height:730px;flex:none;border:8px solid #263344;border-radius:38px;background:#09111e;box-shadow:0 20px 70px #0008;overflow:hidden;display:flex;flex-direction:column}
+.system{height:26px;padding:4px 20px;font-size:12px;color:#d4e1ef;display:flex;justify-content:space-between}
+.app{padding:10px 16px;display:flex;flex-direction:column;flex:1;min-height:0}
+header{display:flex;align-items:center;justify-content:space-between}header strong{color:#65e8ff;font-size:19px;letter-spacing:1px}
+canvas{display:block;width:100%;height:210px;flex:none;background:#020205}.status{text-align:center;color:#65e8ff;font-size:14px;height:28px}
+#messages{flex:1;overflow:auto;padding:8px 0;scrollbar-width:thin}
+.bubble{background:#142238;border-radius:14px;padding:10px 14px;margin:5px 28px 5px 0;color:#e0f0ff;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4}
+.mine{background:#20354d;margin:5px 0 5px 28px}.compose{display:flex;gap:6px;align-items:center}
+input[type=text]{background:#142238;color:#e0f0ff;border:0;border-radius:14px;padding:0 12px;height:48px;min-width:0;flex:1}
+#mic{height:48px;margin-top:5px}.nav{height:18px;display:grid;place-items:center}.nav i{width:105px;height:4px;border-radius:5px;background:#dce9f7}
+dialog{background:#142238;color:#e0f0ff;border:1px solid #34536c;border-radius:18px;max-width:300px}dialog::backdrop{background:#0008}
+@media(max-width:720px){main{flex-direction:column;gap:16px;padding:12px}aside{max-width:390px}.phone{width:min(390px,100vw - 24px);height:680px}}
+</style>
+</head>
+<body>
+<main>
+<div class="phone">
+<div class="system"><span>12:00</span><span>● ▰</span></div>
+<div class="app">
+<header><strong>P A I / MOBILE</strong><button id="settings">Settings</button></header>
+<canvas id="avatar" aria-label="Animated geometric PAI avatar"></canvas>
+<div class="status" id="status">● Ready</div>
+<div id="messages" aria-live="polite"></div>
+<form class="compose" id="form"><input id="input" type="text" placeholder="Message PAI" autocomplete="off"><button>Send</button></form>
+<button id="mic">🎙 Speak</button>
+<button id="call" style="height:48px;margin-top:5px">Prepare AI call</button>
+</div>
+<div class="nav"><i></i></div>
+</div>
+<aside>
+<h1>PAI Android preview</h1>
+<p>Interactive browser simulation of the current Android preview. Try a command or run the sample conversation.</p>
+<button id="sample">Run demo</button><button id="reset">Reset preview</button>
+<p>Local commands include <b>help</b>, <b>time</b>, <b>date</b>, <b>note: your text</b>, and <b>notes</b>. Gemini is not connected.</p>
+<p id="hint">Voice availability depends on your browser. The APK uses Android speech services.</p>
+</aside>
+</main>
+<dialog id="dialog"><h2>PAI settings</h2><p><label><input type="checkbox" id="voice"> Speak replies</label></p><button id="clear">Clear history</button> <button id="done">Done</button></dialog>
+<dialog id="callDialog"><h2>Prepare AI call</h2><p>This preview prepares a request. It does not place a call.</p>
+<form id="callForm"><p><input type="text" id="callNumber" placeholder="+15555550100" required></p>
+<p><input type="text" id="callGoal" placeholder="Call purpose" maxlength="500" required></p>
+<button>Download request</button> <button type="button" id="cancelCall">Cancel</button></form></dialog>
+<script>
+const $=id=>document.getElementById(id), messages=$('messages'), canvas=$('avatar'), ctx=canvas.getContext('2d');
+let state='Ready', notes=[], running=false;
+function bubble(role,text){const el=document.createElement('div');el.className='bubble'+(role==='You'?' mine':'');el.textContent=role+'\n'+text;messages.append(el);messages.scrollTop=messages.scrollHeight}
+function reset(){messages.replaceChildren();bubble('PAI','Welcome. Try ‘help’, ‘time’, ‘date’ or ‘note: your text’.')}
+function answer(s){const q=s.toLowerCase();if(q==='help')return 'Local commands are time, date, note: your text, and notes.';if(q==='time')return new Date().toLocaleTimeString();if(q==='date')return new Date().toLocaleDateString();if(q.startsWith('note:')&&s.slice(5).trim()){notes.push(s.slice(5).trim());return 'Note saved.'}if(q==='notes')return notes.join('\n')||'No notes saved yet.';return 'This preview supports local commands. Type help to see them. AI conversation is planned for a later build.'}
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+function setState(s){state=s;$('status').textContent='● '+s}
+async function send(raw){const s=raw.trim();if(!s)return;$('input').value='';bubble('You',s);setState('Thinking');await pause(250);const a=answer(s);bubble('PAI',a);if($('voice').checked&&'speechSynthesis'in window){setState('Speaking');const u=new SpeechSynthesisUtterance(a);u.onend=u.onerror=()=>setState('Ready');speechSynthesis.speak(u)}else setState('Ready')}
+$('form').onsubmit=e=>{e.preventDefault();send($('input').value)};
+$('settings').onclick=()=>$('dialog').showModal();$('done').onclick=()=>$('dialog').close();$('clear').onclick=()=>{reset();$('dialog').close()};
+$('call').onclick=()=>$('callDialog').showModal();$('cancelCall').onclick=()=>$('callDialog').close();
+$('callForm').onsubmit=e=>{e.preventDefault();const number=$('callNumber').value.trim(),goal=$('callGoal').value.trim();if(!/^\+[1-9]\d{7,14}$/.test(number)){$('callNumber').setCustomValidity('Use an international number');$('callNumber').reportValidity();return}const url=URL.createObjectURL(new Blob([JSON.stringify({number,goal})],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='request.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);$('callDialog').close()};
+$('callNumber').oninput=()=>$('callNumber').setCustomValidity('');
+$('reset').onclick=()=>{notes=[];reset();setState('Ready')};
+$('sample').onclick=async()=>{if(running)return;running=true;$('sample').disabled=true;for(const s of ['help','note: Buy a notebook','notes']){await send(s);await pause(650)}running=false;$('sample').disabled=false};
+$('mic').onclick=()=>{const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R){$('hint').textContent='Speech recognition is unavailable in this browser. Use the text field.';return}const r=new R();r.lang='en-US';r.onstart=()=>setState('Listening');r.onresult=e=>send(e.results[0][0].transcript);r.onend=()=>{if(state==='Listening')setState('Ready')};r.onerror=()=>{$('hint').textContent='Speech input unavailable. Check browser microphone access or use text.';setState('Ready')};try{r.start()}catch(e){setState('Ready')}};
+function draw(t){
+ const w=canvas.clientWidth,h=210,dpr=window.devicePixelRatio||1;
+ if(canvas.width!==Math.round(w*dpr)||canvas.height!==h*dpr){canvas.width=Math.round(w*dpr);canvas.height=h*dpr}
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#020205';ctx.fillRect(0,0,w,h);
+ const phase=(t%16000)/16000,tilt=Math.max(0,Math.sin((phase-.20)*Math.PI*2))**2,r=Math.min(h*.40,w*.32);
+ const blue=state==='Thinking'?'#ffbd61':state==='Speaking'?'#ffa45a':'#00d4ff';
+ const ink=(color,width)=>{ctx.strokeStyle=color;ctx.lineWidth=width};
+ const arc=(radius,start,sweep)=>{ctx.beginPath();ctx.arc(0,0,radius,start*Math.PI/180,(start+sweep)*Math.PI/180);ctx.stroke()};
+ const tick=(angle,a,b)=>{const t=angle*Math.PI/180,x=Math.cos(t),y=Math.sin(t);ctx.beginPath();ctx.moveTo(x*a,y*a);ctx.lineTo(x*b,y*b);ctx.stroke()};
+ const line=(a,b,c,d)=>{ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,d);ctx.stroke()};
+ ctx.save();ctx.translate(w/2,h/2);ctx.rotate(-26*tilt*Math.PI/180);ctx.scale(r*(1-.35*tilt),r);
+ ctx.save();ctx.translate(.28*tilt,-.10*tilt);ink('#42677d',.008);arc(1.08,0,360);
+ for(let i=0;i<180;i++)tick(i*2,1.09,1.105);
+ ink('#80a8bc',.012);arc(.99,0,360);
+ for(let i=0;i<120;i++){ink(i%10===0?blue:'#a6c7d8',i%10===0?.023:.009);tick(i*3,.92,i%10===0?.98:.95)}
+ ink(blue,.026);arc(1.015,phase*360,42);arc(1.015,phase*360+180,22);ctx.restore();
+ ink('#6c92aa',.009);arc(.88,0,360);arc(.83,0,360);
+ ctx.save();ctx.rotate(phase*Math.PI);for(let i=0;i<144;i++){ink(i%12===0?blue:'#c5e5f4',i%12===0?.014:.006);tick(i*2.5,.84,.875)}ctx.restore();
+ ink('#d6ecf8',.022);for(const [a,b] of [[8,64],[116,43],[192,71],[290,42]])arc(.75,a,b);
+ for(let i=0;i<4;i++){ctx.save();ctx.rotate((45+i*90)*Math.PI/180);ink('#d6ecf8',.025);line(.77,-.06,.88,-.06);line(.77,.02,.88,.02);ctx.restore()}
+ ctx.save();ctx.rotate(-phase*Math.PI*2);ctx.globalAlpha=.25;ink(blue,.065);arc(.52,0,360);arc(.45,0,360);ctx.globalAlpha=1;
+ ink(blue,.018);arc(.52,0,360);arc(.45,0,360);ink('#b9f4ff',.008);for(let i=0;i<96;i++)tick(i*3.75,.55,i%4===0?.63:.59);
+ ink(blue,.014);for(const [a,b] of [[0,110],[145,95],[265,65]])arc(.67,a,b);ctx.restore();
+ ink('#6cb5cc',.006);arc(.34,0,360);line(-.4,0,-.29,0);line(.29,0,.4,0);line(0,-.4,0,-.29);line(0,.29,0,.4);
+ ctx.textAlign='center';ctx.fillStyle='#e8faff';ctx.font='.15px monospace';ctx.fillText('P.A.I.',0,.05);
+ ctx.fillStyle=blue;ctx.font='.052px monospace';ctx.fillText('CORE 01',0,.23);ctx.restore();
+ requestAnimationFrame(draw)
+}reset();requestAnimationFrame(draw);
+if(new URLSearchParams(location.search).has('sample'))$('sample').click();
+</script>
+</body>
+</html>
