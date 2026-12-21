@@ -1,0 +1,52 @@
+# ── Secrets & credentials ─────────────────────────────────────────────────────
+PAI/config/api_keys.json
+PAI/config/biometrics/
+PAI/config/certs/
+PAI/config/whatsapp_web/
+**/token*.json
+**/client_secret*.json
+*credentials*.json
+.env
+.env.*
+
+# ── Personal assistant data ───────────────────────────────────────────────────
+PAI/memory/long_term.json
+PAI/memory/*.db
+
+# ── Python build noise & virtual environments ─────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+ENV/
+
+# ── Separate third-party vendor checkout ──────────────────────────────────────
+PAI/vendor/gods-eye-view/
+
+# ── Android build artifacts & signing keys ────────────────────────────────────
+PAI-Android/build/
+PAI-Android/.gradle/
+*.jks
+*.keystore
+local.properties
+
+# ── Editors & operating systems ───────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Runtime output ────────────────────────────────────────────────────────────
+*.log
+logs/
+downloads/
+screenshots/
