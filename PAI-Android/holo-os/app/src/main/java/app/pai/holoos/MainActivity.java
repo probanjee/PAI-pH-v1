@@ -1,74 +1,133 @@
 package app.pai.holoos;
 
+import android.Manifest;
 import android.app.Activity;
-import android.app.ActivityManager;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.SharedPreferences;
-import android.graphics.Canvas;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
-import android.graphics.DashPathEffect;
-import android.graphics.LinearGradient;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
-import android.graphics.RadialGradient;
-import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
+import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
+import android.location.LocationManager;
+import android.media.AudioManager;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.provider.Settings;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
-import android.text.InputFilter;
+import android.telecom.TelecomManager;
+import android.telephony.TelephonyManager;
+import android.text.Editable;
 import android.text.InputType;
-import android.view.MotionEvent;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.InputStream;
+import java.net.URLEncoder;
 import java.text.DateFormat;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
-import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import app.pai.holoos.actions.NetServices;
+import app.pai.holoos.core.AlertReceiver;
+import app.pai.holoos.core.AppUpdater;
+import app.pai.holoos.core.DesktopBridge;
+import app.pai.holoos.core.LocalStore;
+import app.pai.holoos.ui.HoloCanvasView;
 
 /**
- * PAI Holo OS (Android) — Native 60 FPS Canvas implementation of the holographic
- * launcher concept:
- *   • Central 3D gyroscopic P.A.I. reactor orb acting as a HOLD & DRAG 4-button
- *     radial button (NOT tap): Voice (Up), Pulse (Right), Home/Orbit (Down),
- *     Comms (Left). Plain tap displays a hold-and-drag hint; dragging back to
- *     center cancels cleanly.
- *   • Circular 3D rotating carousel of 7 apps with touch swipe inertia & snap.
- *   • Sleek semi-transparent glassmorphic windows emerging with real Android
- *     battery/RAM telemetry, network radar, persistent local notes, STT/TTS
- *     voice core, Vapi call-request sharing, procedural holographic gallery,
- *     and theme/orbit/glow controls.
+ * PAI Compact OS (Android) — Real-feature holographic mobile launcher & desktop bridge.
  */
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements HoloCanvasView.Listener {
     private static final int REQ_SPEECH = 77;
-    private HoloOSView holoView;
-    private SharedPreferences prefs;
+    private static final int REQ_PICK_IMAGE = 78;
+    private static final int REQ_PERM_LOC = 81;
+    private static final int REQ_PERM_CALL = 82;
+    private static final int REQ_PERM_ANSWER = 83;
+    private static final int REQ_PERM_NOTIF = 84;
+
+    private LocalStore store;
+    private DesktopBridge bridge;
+    private HoloCanvasView canvasView;
+    private FrameLayout panelHost;
+    private ScrollView panelScroll;
+    private LinearLayout panelBody;
+
     private TextToSpeech tts;
     private boolean ttsReady = false;
+    private final ExecutorService bg = Executors.newCachedThreadPool();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private String currentApp = "";
+    private int currentAccent = 0xFF00D4FF;
+    private String searchMode = "general";
+    private String msgPlatform = "whatsapp";
+    private String toolsTab = "flights";
+    private int reminderDelayMin = 15;
+
+    // Live cached UI state
+    private JSONObject lastBrief = null;
+    private JSONObject lastWeather = null;
+    private JSONObject lastSearch = null;
+    private JSONObject lastFlights = null;
+    private JSONObject lastLeet = null;
+    private JSONArray desktopImages = new JSONArray();
+    private int activeImageIdx = 0;
+    private Bitmap activeBitmap = null;
+    private String activeImageCaption = "Select PAI image or phone photo";
+    private List<AppEntry> installedApps = new ArrayList<>();
+    private String appFilter = "";
+    private String lastDesktopInfo = "";
+    private AppUpdater.UpdateInfo pendingUpdate = null;
+    private String updateStatus = "Check PC (Wi-Fi) or GitHub for latest APK";
+    private boolean updateBusy = false;
+
+    private static final class AppEntry {
+        final String label;
+        final String pkg;
+        AppEntry(String label, String pkg) {
+            this.label = label;
+            this.pkg = pkg;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -79,9 +138,32 @@ public class MainActivity extends Activity {
         w.setNavigationBarColor(0xFF02040A);
         w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        prefs = getSharedPreferences("pai_holo_os", MODE_PRIVATE);
-        holoView = new HoloOSView(this);
-        setContentView(holoView);
+        store = new LocalStore(this);
+        bridge = new DesktopBridge(store);
+        AlertReceiver.ensureChannel(this);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF02060E);
+
+        canvasView = new HoloCanvasView(this, this);
+        canvasView.setVisualPrefs(store.getThemeIdx(), store.getAutoOrbit(), store.getGlowLevel());
+        updateDesktopPill();
+        root.addView(canvasView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        panelHost = new FrameLayout(this);
+        panelHost.setVisibility(View.GONE);
+        panelScroll = new ScrollView(this);
+        panelScroll.setVerticalScrollBarEnabled(false);
+        panelBody = col();
+        panelBody.setPadding(dp(4), dp(2), dp(4), dp(12));
+        panelScroll.addView(panelBody, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panelHost.addView(panelScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(panelHost, new FrameLayout.LayoutParams(0, 0));
+
+        setContentView(root);
 
         tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
             @Override
@@ -89,21 +171,65 @@ public class MainActivity extends Activity {
                 ttsReady = (status == TextToSpeech.SUCCESS);
             }
         });
+
+        requestNotifPermIfNeeded();
+        loadInstalledAppsAsync();
+        if (!handlePairingIntent(getIntent()) && store.isDesktopLinked()) {
+            pingSavedDesktop();
+            checkForUpdatesAsync(true);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handlePairingIntent(intent);
+    }
+
+    private boolean handlePairingIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return false;
+        Uri data = intent.getData();
+        if (!"pai".equalsIgnoreCase(data.getScheme()) || !"connect".equalsIgnoreCase(data.getHost())) {
+            return false;
+        }
+        final String u = data.getQueryParameter("url");
+        final String k = data.getQueryParameter("key");
+        if (u == null || u.trim().isEmpty() || k == null || k.trim().isEmpty()) {
+            toast("Pairing link missing url or key.");
+            return false;
+        }
+        toast("Pairing with Desktop PAI…");
+        bg.execute(() -> {
+            try {
+                JSONObject res = bridge.login(u.trim(), k.trim());
+                if (res.optBoolean("ok", false)) {
+                    ui.post(() -> {
+                        updateDesktopPill();
+                        toast("Connected directly to Desktop PAI!");
+                        pingSavedDesktop();
+                        checkForUpdatesAsync(true);
+                        canvasView.openAppById("pc");
+                    });
+                } else {
+                    toast(res.optString("error", "Invalid or expired pairing key."));
+                }
+            } catch (Exception e) {
+                toast("Connect failed: " + e.getMessage());
+            }
+        });
+        return true;
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (holoView != null) {
-            holoView.resumeLoop();
-        }
+        if (canvasView != null) canvasView.resumeLoop();
     }
 
     @Override
     protected void onPause() {
-        if (holoView != null) {
-            holoView.pauseLoop();
-        }
+        if (canvasView != null) canvasView.pauseLoop();
         super.onPause();
     }
 
@@ -113,2223 +239,1922 @@ public class MainActivity extends Activity {
             tts.stop();
             tts.shutdown();
         }
+        bg.shutdownNow();
         super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
-        if (holoView != null && holoView.handleBack()) {
-            return;
-        }
+        if (canvasView != null && canvasView.handleBack()) return;
         super.onBackPressed();
     }
 
-    private void startVoiceRecognition() {
-        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to P.A.I.");
-        try {
-            holoView.setVoiceActive(true);
-            startActivityForResult(i, REQ_SPEECH);
-        } catch (android.content.ActivityNotFoundException e) {
-            holoView.setVoiceActive(false);
-            Toast.makeText(this, "No speech recognition service available.", Toast.LENGTH_LONG).show();
+    // ── HoloCanvasView callbacks ─────────────────────────────────────────────
+    @Override
+    public void onAppOpened(String appId) {
+        currentApp = appId;
+        currentAccent = canvasView.getActiveAccent();
+        rebuildPanel();
+        if ("brief".equals(appId) && lastBrief == null) fetchBriefAsync();
+        if ("weather".equals(appId) && lastWeather == null) fetchWeatherWithGps();
+        if ("images".equals(appId) && desktopImages.length() == 0 && store.isDesktopLinked()) fetchDesktopImagesAsync();
+        if ("apps".equals(appId) && installedApps.isEmpty()) loadInstalledAppsAsync();
+        if ("tools".equals(appId) && "leetcode".equals(toolsTab) && lastLeet == null) fetchLeetCodeAsync("daily");
+    }
+
+    @Override
+    public void onAppClosed() {
+        currentApp = "";
+        panelHost.setVisibility(View.GONE);
+    }
+
+    @Override
+    public void onOrbAction(String actionId) {
+        if ("voice".equals(actionId)) {
+            startVoiceInput();
+        } else if ("pc".equals(actionId)) {
+            showConnectDesktopDialog();
+        } else if ("images".equals(actionId)) {
+            canvasView.openAppById("images");
+        } else if ("home".equals(actionId)) {
+            if (canvasView.isAppOpen()) canvasView.closeApp();
+            else canvasView.openAppById("apps");
         }
     }
 
     @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_SPEECH) {
-            holoView.setVoiceActive(false);
-            if (resultCode == RESULT_OK && data != null) {
-                ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-                if (matches != null && !matches.isEmpty()) {
-                    String heard = matches.get(0);
-                    String reply = replyLocal(heard);
-                    holoView.setLastTranscript(heard, reply);
-                    if (ttsReady && tts != null) {
-                        tts.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "pai_holo");
-                    }
+    public void onConnectDesktopClicked() {
+        showConnectDesktopDialog();
+    }
+
+    @Override
+    public void onWindowFrameChanged(final int left, final int top, final int right, final int bottom,
+                                     final float alpha, final boolean orbMenuActive, final int accent) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (alpha <= 0.02f || right <= left || bottom <= top || currentApp.isEmpty()) {
+                    panelHost.setVisibility(View.GONE);
+                    return;
+                }
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panelHost.getLayoutParams();
+                lp.leftMargin = left;
+                lp.topMargin = top;
+                lp.width = right - left;
+                lp.height = bottom - top;
+                panelHost.setLayoutParams(lp);
+                panelHost.setAlpha(orbMenuActive ? alpha * 0.25f : alpha);
+                panelHost.setVisibility(View.VISIBLE);
+                if (accent != currentAccent) {
+                    currentAccent = accent;
+                }
+            }
+        });
+    }
+
+    // ── Small UI helpers ─────────────────────────────────────────────────────
+    private int dp(float v) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    }
+
+    private GradientDrawable box(int fill, int stroke, float radDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radDp));
+        if (stroke != 0) g.setStroke(Math.max(1, dp(1)), stroke);
+        return g;
+    }
+
+    private int alphaCol(int rgb, int a) {
+        return Color.argb(a, Color.red(rgb), Color.green(rgb), Color.blue(rgb));
+    }
+
+    private LinearLayout col() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private LinearLayout card(int accent) {
+        LinearLayout c = col();
+        c.setBackground(box(0x880B182C, alphaCol(accent, 90), 12));
+        c.setPadding(dp(11), dp(9), dp(11), dp(9));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    private TextView txt(String s, float sp, int color, boolean bold, boolean mono) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        t.setTypeface(mono ? Typeface.MONOSPACE : (bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT));
+        return t;
+    }
+
+    private EditText input(String hint, int accent) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(0xFF7CA0BE);
+        e.setTextColor(0xFFEAF7FF);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        e.setBackground(box(0x99061224, alphaCol(accent, 110), 10));
+        e.setPadding(dp(10), dp(7), dp(10), dp(7));
+        e.setSingleLine(true);
+        return e;
+    }
+
+    private Button btn(String label, int accent, boolean active) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        b.setTypeface(Typeface.MONOSPACE, active ? Typeface.BOLD : Typeface.NORMAL);
+        b.setTextColor(active ? 0xFFF2FCFF : 0xFFD0ECFF);
+        b.setBackground(box(alphaCol(accent, active ? 95 : 36), alphaCol(accent, active ? 225 : 130), 10));
+        b.setPadding(dp(10), dp(4), dp(10), dp(4));
+        b.setMinHeight(dp(34));
+        b.setMinimumHeight(dp(34));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        return b;
+    }
+
+    private LinearLayout.LayoutParams lpWeight(float w, int marginEndDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w);
+        lp.setMarginEnd(dp(marginEndDp));
+        return lp;
+    }
+
+    private void toast(final String msg) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void speak(String text) {
+        if (ttsReady && tts != null && text != null && !text.isEmpty()) {
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pai_compact");
+        }
+    }
+
+    private void openUrl(String url) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            toast("No browser available for link.");
+        }
+    }
+
+    private void updateDesktopPill() {
+        boolean linked = store.isDesktopLinked();
+        String host = store.getDesktopHost();
+        if (linked && !host.isEmpty()) {
+            canvasView.setDesktopStatus(true, "PC: " + (host.length() > 9 ? host.substring(0, 9) : host));
+        } else {
+            canvasView.setDesktopStatus(false, "CONNECT PC");
+        }
+    }
+
+    // ── Rebuild active glass window content ──────────────────────────────────
+    private void rebuildPanel() {
+        panelBody.removeAllViews();
+        int acc = currentAccent;
+        if ("brief".equals(currentApp)) buildBriefView(acc);
+        else if ("weather".equals(currentApp)) buildWeatherView(acc);
+        else if ("search".equals(currentApp)) buildSearchView(acc);
+        else if ("msg".equals(currentApp)) buildMsgView(acc);
+        else if ("images".equals(currentApp)) buildImagesView(acc);
+        else if ("apps".equals(currentApp)) buildAppsView(acc);
+        else if ("calls".equals(currentApp)) buildCallsView(acc);
+        else if ("tasks".equals(currentApp)) buildTasksView(acc);
+        else if ("pc".equals(currentApp)) buildPcView(acc);
+        else if ("tools".equals(currentApp)) buildToolsView(acc);
+        panelScroll.scrollTo(0, 0);
+    }
+
+    // ── 1. BRIEF (Morning Brief, Intel Dashboard, Monitors & Alerts) ─────────
+    private void buildBriefView(final int acc) {
+        int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        String greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+
+        LinearLayout hero = card(acc);
+        hero.addView(txt(greet + " · " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date()), 14f, 0xFFF2FBFF, true, false));
+        int bat = readBatteryPct();
+        int ram = readRamPct();
+        int cores = Runtime.getRuntime().availableProcessors();
+        hero.addView(txt("PHONE: BAT " + bat + "% · RAM " + ram + "% · " + cores + " CORES", 9.5f, 0xFF7FD9F5, false, true));
+        if (lastBrief != null && lastBrief.has("system")) {
+            JSONObject sys = lastBrief.optJSONObject("system");
+            if (sys != null) {
+                hero.addView(txt("PC: CPU " + sys.optDouble("cpu_percent", 0) + "% · RAM "
+                        + sys.optDouble("ram_percent", 0) + "% · UP " + sys.optString("uptime", "-"),
+                        9.5f, 0xFF3AF5B2, false, true));
+            }
+        }
+        Button refresh = btn("REFRESH MORNING BRIEF", acc, true);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(6);
+        hero.addView(refresh, rlp);
+        refresh.setOnClickListener(v -> fetchBriefAsync());
+        panelBody.addView(hero);
+
+        // Monitored topics card
+        LinearLayout monCard = card(0xFFFFBD61);
+        monCard.addView(txt("MONITORED TOPICS & ALERTS", 9.5f, 0xFFFFBD61, true, true));
+        LinearLayout mRow = row();
+        final EditText topicIn = input("Topic to watch (e.g. ISRO, AI)", 0xFFFFBD61);
+        mRow.addView(topicIn, lpWeight(1f, 6));
+        Button addMon = btn("WATCH", 0xFFFFBD61, true);
+        addMon.setOnClickListener(v -> {
+            String t = topicIn.getText().toString().trim();
+            if (t.isEmpty()) return;
+            addMonitorTopic(t);
+            topicIn.setText("");
+        });
+        mRow.addView(addMon);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = dp(5);
+        monCard.addView(mRow, mlp);
+
+        JSONArray mons = store.getArray("monitors");
+        for (int i = 0; i < mons.length(); i++) {
+            final int idx = i;
+            JSONObject mo = mons.optJSONObject(i);
+            if (mo == null) continue;
+            LinearLayout mr = row();
+            mr.setPadding(0, dp(4), 0, 0);
+            mr.addView(txt("• " + mo.optString("topic", ""), 11f, 0xFFEAF7FF, false, false), lpWeight(1f, 6));
+            Button rm = btn("×", 0xFFFF6E9C, false);
+            rm.setOnClickListener(v -> {
+                JSONArray a = store.getArray("monitors");
+                JSONArray na = new JSONArray();
+                for (int k = 0; k < a.length(); k++) if (k != idx) na.put(a.opt(k));
+                store.putArray("monitors", na);
+                rebuildPanel();
+            });
+            mr.addView(rm);
+            monCard.addView(mr);
+        }
+        Button chk = btn("CHECK TOPICS FOR ALERTS NOW", 0xFFFFBD61, false);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(6);
+        chk.setOnClickListener(v -> checkMonitorsNowAsync());
+        monCard.addView(chk, clp);
+        panelBody.addView(monCard);
+
+        // Live news headlines
+        LinearLayout newsCard = card(acc);
+        newsCard.addView(txt("INTELLIGENCE HEADLINES", 9.5f, acc, true, true));
+        JSONArray hl = lastBrief == null ? null : lastBrief.optJSONArray("headlines");
+        if (hl == null || hl.length() == 0) {
+            newsCard.addView(txt("Tap REFRESH MORNING BRIEF to pull live headlines.", 11f, 0xFF9FBCD6, false, false));
+        } else {
+            for (int i = 0; i < hl.length(); i++) {
+                final JSONObject item = hl.optJSONObject(i);
+                if (item == null) continue;
+                TextView tv = txt("▸ " + item.optString("title", ""), 11.5f, 0xFFEAF7FF, false, false);
+                tv.setPadding(0, dp(5), 0, dp(3));
+                tv.setOnClickListener(v -> openUrl(item.optString("url", "")));
+                newsCard.addView(tv);
+                String src = item.optString("source", "");
+                if (!src.isEmpty()) newsCard.addView(txt(src, 8.8f, 0xFF7CA0BE, false, true));
+            }
+        }
+        panelBody.addView(newsCard);
+    }
+
+    // ── 2. WEATHER (GPS Open-Meteo + Disaster Alerts) ────────────────────────
+    private void buildWeatherView(final int acc) {
+        LinearLayout ctl = card(acc);
+        final EditText cityIn = input("City name (blank = GPS)", acc);
+        ctl.addView(cityIn);
+        LinearLayout br = row();
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(6);
+        Button gpsBtn = btn("USE GPS", acc, true);
+        gpsBtn.setOnClickListener(v -> fetchWeatherWithGps());
+        Button goBtn = btn("SEARCH CITY", acc, false);
+        goBtn.setOnClickListener(v -> fetchWeatherAsync(null, null, cityIn.getText().toString().trim()));
+        br.addView(gpsBtn, lpWeight(1f, 6));
+        br.addView(goBtn, lpWeight(1f, 0));
+        ctl.addView(br, blp);
+        panelBody.addView(ctl);
+
+        if (lastWeather == null) {
+            LinearLayout wait = card(acc);
+            wait.addView(txt("Fetching live Open-Meteo forecast… Tap USE GPS or enter a city.", 11.5f, 0xFFB0CBE3, false, false));
+            panelBody.addView(wait);
+            return;
+        }
+
+        JSONArray alerts = lastWeather.optJSONArray("alerts");
+        if (alerts != null && alerts.length() > 0) {
+            LinearLayout ac = card(0xFFFF4D6D);
+            ac.addView(txt("⚠ WEATHER / DISASTER ALERTS", 10f, 0xFFFF6E8A, true, true));
+            for (int i = 0; i < alerts.length(); i++) {
+                ac.addView(txt("• " + alerts.optString(i, ""), 11.5f, 0xFFFFE5EA, true, false));
+            }
+            panelBody.addView(ac);
+        }
+
+        JSONObject cur = lastWeather.optJSONObject("current");
+        LinearLayout nowCard = card(acc);
+        nowCard.addView(txt(lastWeather.optString("place", "Location"), 10f, acc, true, true));
+        if (cur != null) {
+            String cond = NetServices.describeWmo(cur.optInt("weather_code", -1));
+            nowCard.addView(txt(cur.optDouble("temperature_2m", 0) + "°C  ·  " + cond, 19f, 0xFFF2FBFF, true, false));
+            nowCard.addView(txt("Feels " + cur.optDouble("apparent_temperature", 0) + "°C  ·  Humidity "
+                    + cur.optInt("relative_humidity_2m", 0) + "%  ·  Wind "
+                    + cur.optDouble("wind_speed_10m", 0) + " km/h", 10f, 0xFF9EC3DF, false, true));
+        }
+        panelBody.addView(nowCard);
+
+        JSONObject daily = lastWeather.optJSONObject("daily");
+        if (daily != null) {
+            LinearLayout fc = card(acc);
+            fc.addView(txt("5-DAY FORECAST", 9.5f, acc, true, true));
+            JSONArray dates = daily.optJSONArray("time");
+            JSONArray codes = daily.optJSONArray("weather_code");
+            JSONArray mx = daily.optJSONArray("temperature_2m_max");
+            JSONArray mn = daily.optJSONArray("temperature_2m_min");
+            JSONArray rp = daily.optJSONArray("precipitation_probability_max");
+            if (dates != null) {
+                for (int i = 0; i < Math.min(5, dates.length()); i++) {
+                    String line = dates.optString(i) + "  "
+                            + (codes != null ? NetServices.describeWmo(codes.optInt(i)) : "")
+                            + "  " + (mn != null ? Math.round(mn.optDouble(i)) : 0) + "° / "
+                            + (mx != null ? Math.round(mx.optDouble(i)) : 0) + "°"
+                            + (rp != null ? "  (" + rp.optInt(i) + "% rain)" : "");
+                    TextView fv = txt(line, 10.2f, 0xFFEAF7FF, false, true);
+                    fv.setPadding(0, dp(3), 0, dp(2));
+                    fc.addView(fv);
+                }
+            }
+            panelBody.addView(fc);
+        }
+    }
+
+    // ── 3. SEARCH (General / News / Deep) ────────────────────────────────────
+    private void buildSearchView(final int acc) {
+        LinearLayout ctl = card(acc);
+        LinearLayout modes = row();
+        final String[] ms = {"general", "news", "deep"};
+        final String[] ml = {"GENERAL", "NEWS", "DEEP"};
+        for (int i = 0; i < 3; i++) {
+            final String m = ms[i];
+            Button mb = btn(ml[i], acc, searchMode.equals(m));
+            mb.setOnClickListener(v -> {
+                searchMode = m;
+                rebuildPanel();
+            });
+            modes.addView(mb, lpWeight(1f, i < 2 ? 4 : 0));
+        }
+        ctl.addView(modes);
+
+        final EditText qIn = input("Search query…", acc);
+        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qlp.topMargin = dp(6);
+        ctl.addView(qIn, qlp);
+
+        LinearLayout acts = row();
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(6);
+        Button runBtn = btn("RUN SEARCH", acc, true);
+        runBtn.setOnClickListener(v -> runSearchAsync(qIn.getText().toString().trim(), searchMode));
+        Button gBtn = btn("GOOGLE", 0xFF72B5FF, false);
+        gBtn.setOnClickListener(v -> {
+            String q = qIn.getText().toString().trim();
+            if (!q.isEmpty()) openUrl("https://www.google.com/search?q=" + Uri.encode(q));
+        });
+        Button bBtn = btn("BING", 0xFF3AF5B2, false);
+        bBtn.setOnClickListener(v -> {
+            String q = qIn.getText().toString().trim();
+            if (!q.isEmpty()) openUrl("https://www.bing.com/search?q=" + Uri.encode(q));
+        });
+        acts.addView(runBtn, lpWeight(1.4f, 4));
+        acts.addView(gBtn, lpWeight(1f, 4));
+        acts.addView(bBtn, lpWeight(0.8f, 0));
+        ctl.addView(acts, alp);
+        panelBody.addView(ctl);
+
+        if (lastSearch != null) {
+            String sum = lastSearch.optString("summary", "").trim();
+            if (!sum.isEmpty()) {
+                LinearLayout sc = card(0xFF3AF5B2);
+                sc.addView(txt("SUMMARY (" + lastSearch.optString("mode", "general").toUpperCase(Locale.ROOT) + ")", 9f, 0xFF3AF5B2, true, true));
+                sc.addView(txt(sum, 11.2f, 0xFFEAF7FF, false, false));
+                panelBody.addView(sc);
+            }
+            JSONArray res = lastSearch.optJSONArray("results");
+            if (res != null) {
+                for (int i = 0; i < res.length(); i++) {
+                    final JSONObject item = res.optJSONObject(i);
+                    if (item == null) continue;
+                    LinearLayout rc = card(acc);
+                    rc.addView(txt(item.optString("title", "Result"), 11.8f, 0xFFF2FBFF, true, false));
+                    String snip = item.optString("snippet", "");
+                    if (!snip.isEmpty()) rc.addView(txt(snip, 10.2f, 0xFF9EC3DF, false, false));
+                    String src = item.optString("source", "");
+                    if (!src.isEmpty()) rc.addView(txt(src, 8.5f, acc, false, true));
+                    rc.setOnClickListener(v -> openUrl(item.optString("url", "")));
+                    panelBody.addView(rc);
                 }
             }
         }
     }
 
-    private String replyLocal(String raw) {
-        String q = raw.toLowerCase(Locale.ROOT).trim();
-        if (q.contains("time")) {
-            return "It is " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date());
+    // ── 4. MSG (WhatsApp, Telegram & NLU Command Hub) ────────────────────────
+    private void buildMsgView(final int acc) {
+        LinearLayout ctl = card(acc);
+        LinearLayout plats = row();
+        final String[] ps = {"whatsapp", "telegram", "nlu"};
+        final String[] pl = {"WHATSAPP", "TELEGRAM", "PAI NLU"};
+        for (int i = 0; i < 3; i++) {
+            final String p = ps[i];
+            Button pb = btn(pl[i], acc, msgPlatform.equals(p));
+            pb.setOnClickListener(v -> {
+                msgPlatform = p;
+                rebuildPanel();
+            });
+            plats.addView(pb, lpWeight(1f, i < 2 ? 4 : 0));
         }
-        if (q.contains("date") || q.contains("today")) {
-            return DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date());
+        ctl.addView(plats);
+
+        final EditText toIn = input("nlu".equals(msgPlatform) ? "Optional (desktop command)" : "Phone (+91...) or contact", acc);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(6);
+        if (!"nlu".equals(msgPlatform)) ctl.addView(toIn, tlp);
+
+        final EditText bodyIn = input("nlu".equals(msgPlatform) ? "Command (e.g. open spotify, weather delhi)" : "Message draft…", acc);
+        bodyIn.setSingleLine(false);
+        bodyIn.setMinLines(2);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(6);
+        ctl.addView(bodyIn, blp);
+
+        LinearLayout acts = row();
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(8);
+        if ("nlu".equals(msgPlatform)) {
+            Button run = btn("EXECUTE COMMAND", acc, true);
+            run.setOnClickListener(v -> handleNaturalCommand(bodyIn.getText().toString().trim()));
+            Button mic = btn("VOICE", 0xFF5AE8FF, false);
+            mic.setOnClickListener(v -> startVoiceInput());
+            acts.addView(run, lpWeight(1.5f, 6));
+            acts.addView(mic, lpWeight(0.8f, 0));
+        } else {
+            Button appBtn = btn("OPEN IN " + msgPlatform.toUpperCase(Locale.ROOT), acc, true);
+            appBtn.setOnClickListener(v -> openMessagingApp(msgPlatform, toIn.getText().toString().trim(), bodyIn.getText().toString().trim()));
+            Button pcBtn = btn("SEND VIA PC", 0xFF00D4FF, false);
+            pcBtn.setOnClickListener(v -> sendViaDesktopMessage(msgPlatform, toIn.getText().toString().trim(), bodyIn.getText().toString().trim()));
+            acts.addView(appBtn, lpWeight(1.3f, 6));
+            acts.addView(pcBtn, lpWeight(1f, 0));
         }
-        if (q.contains("battery")) {
-            return "Battery is at " + readBatteryPct() + " percent.";
-        }
-        if (q.startsWith("note ")) {
-            String note = raw.substring(5).trim();
-            if (!note.isEmpty()) {
-                holoView.addNote(note);
-                return "Saved note: " + note;
-            }
-        }
-        return "Heard: " + raw;
+        ctl.addView(acts, alp);
+        panelBody.addView(ctl);
+
+        LinearLayout tip = card(0xFF38F5B2);
+        tip.addView(txt("NATURAL LANGUAGE SHORTCUTS", 9f, 0xFF38F5B2, true, true));
+        tip.addView(txt("Try: \"open camera\" · \"weather mumbai\" · \"search ISRO\" · \"remind me water in 10 min\" · \"flights DEL to BOM\" · \"leetcode daily\" · \"pause music\"", 10.2f, 0xFFB0CBE3, false, false));
+        panelBody.addView(tip);
     }
 
-    private void showAddNoteDialog() {
-        final EditText input = new EditText(this);
-        input.setHint("Write a note or task...");
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
-        input.setSingleLine(true);
-        LinearLayout box = new LinearLayout(this);
-        box.setPadding(48, 24, 48, 8);
-        box.addView(input, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        new AlertDialog.Builder(this)
-                .setTitle("New Vault Note")
-                .setView(box)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", (d, which) -> {
-                    String txt = input.getText().toString().trim();
-                    if (!txt.isEmpty()) {
-                        holoView.addNote(txt);
+    // ── 5. IMAGES (Actual PAI HoloStudio + Phone Gallery) ────────────────────
+    private void buildImagesView(final int acc) {
+        LinearLayout bar = card(acc);
+        LinearLayout r1 = row();
+        Button refBtn = btn("PAI IMAGES", acc, true);
+        refBtn.setOnClickListener(v -> fetchDesktopImagesAsync());
+        Button galBtn = btn("PHONE PHOTOS", 0xFF3AF5B2, false);
+        galBtn.setOnClickListener(v -> {
+            Intent pick = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            try {
+                startActivityForResult(pick, REQ_PICK_IMAGE);
+            } catch (Exception e) {
+                toast("Gallery picker unavailable.");
+            }
+        });
+        r1.addView(refBtn, lpWeight(1f, 6));
+        r1.addView(galBtn, lpWeight(1f, 0));
+        bar.addView(r1);
+
+        final EditText promptIn = input("Generate via PAI HoloStudio…", acc);
+        LinearLayout r2 = row();
+        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r2lp.topMargin = dp(6);
+        r2.addView(promptIn, lpWeight(1.5f, 6));
+        Button genBtn = btn("GENERATE", acc, true);
+        genBtn.setOnClickListener(v -> generatePaiImageAsync(promptIn.getText().toString().trim()));
+        r2.addView(genBtn);
+        bar.addView(r2, r2lp);
+        panelBody.addView(bar);
+
+        LinearLayout viewer = card(acc);
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setAdjustViewBounds(true);
+        iv.setBackground(box(0xFF040A14, alphaCol(acc, 80), 10));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(200));
+        if (activeBitmap != null) iv.setImageBitmap(activeBitmap);
+        viewer.addView(iv, ilp);
+        TextView cap = txt(activeImageCaption, 9.8f, 0xFFD9EEFF, false, true);
+        cap.setPadding(0, dp(6), 0, dp(4));
+        viewer.addView(cap);
+
+        if (desktopImages.length() > 0) {
+            LinearLayout nav = row();
+            Button prev = btn("◀ PREV", acc, false);
+            prev.setOnClickListener(v -> {
+                activeImageIdx = (activeImageIdx - 1 + desktopImages.length()) % desktopImages.length();
+                loadDesktopImageAt(activeImageIdx);
+            });
+            Button next = btn("NEXT ▶", acc, false);
+            next.setOnClickListener(v -> {
+                activeImageIdx = (activeImageIdx + 1) % desktopImages.length();
+                loadDesktopImageAt(activeImageIdx);
+            });
+            nav.addView(prev, lpWeight(1f, 6));
+            nav.addView(txt((activeImageIdx + 1) + "/" + desktopImages.length(), 10f, acc, true, true), lpWeight(0.6f, 6));
+            nav.addView(next, lpWeight(1f, 0));
+            viewer.addView(nav);
+        }
+        panelBody.addView(viewer);
+    }
+
+    // ── 6. APPS (All Installed Android Apps Control) ─────────────────────────
+    private void buildAppsView(final int acc) {
+        LinearLayout top = card(acc);
+        final EditText filter = input("Filter " + installedApps.size() + " installed apps…", acc);
+        filter.setText(appFilter);
+        filter.setSelection(appFilter.length());
+        filter.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable s) {
+                appFilter = s.toString().trim().toLowerCase(Locale.ROOT);
+                rebuildPanel();
+            }
+        });
+        top.addView(filter);
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout qs = row();
+        String[] qNames = {"WIFI", "BT", "DISPLAY", "SOUND", "APPS"};
+        String[] qActs = {Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_BLUETOOTH_SETTINGS,
+                Settings.ACTION_DISPLAY_SETTINGS, Settings.ACTION_SOUND_SETTINGS, Settings.ACTION_APPLICATION_SETTINGS};
+        for (int i = 0; i < qNames.length; i++) {
+            final String act = qActs[i];
+            Button qb = btn(qNames[i], acc, false);
+            qb.setOnClickListener(v -> {
+                try {
+                    startActivity(new Intent(act));
+                } catch (Exception e) {
+                    toast("Unavailable on this device.");
+                }
+            });
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            qlp.setMarginEnd(dp(5));
+            qs.addView(qb, qlp);
+        }
+        hsv.addView(qs);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = dp(6);
+        top.addView(hsv, hlp);
+        panelBody.addView(top);
+
+        LinearLayout listCard = card(acc);
+        int shown = 0;
+        for (final AppEntry ae : installedApps) {
+            if (!appFilter.isEmpty() && !ae.label.toLowerCase(Locale.ROOT).contains(appFilter)
+                    && !ae.pkg.toLowerCase(Locale.ROOT).contains(appFilter)) {
+                continue;
+            }
+            LinearLayout ar = row();
+            ar.setPadding(0, dp(5), 0, dp(5));
+            ar.addView(txt(ae.label, 12f, 0xFFEAF7FF, false, false), lpWeight(1f, 6));
+            Button launch = btn("OPEN", acc, false);
+            launch.setOnClickListener(v -> launchPackage(ae.pkg, ae.label));
+            ar.addView(launch);
+            listCard.addView(ar);
+            shown++;
+            if (shown >= 80) break;
+        }
+        if (shown == 0) {
+            listCard.addView(txt("No matching installed apps.", 11f, 0xFF9FBCD6, false, false));
+        }
+        panelBody.addView(listCard);
+    }
+
+    // ── 7. CALLS (Pickup, Hangup w/ Confirm, Make Call w/ Confirm, Vapi AI) ──
+    private void buildCallsView(final int acc) {
+        LinearLayout st = card(acc);
+        st.addView(txt("CALL STATE: " + readCallState(), 10f, acc, true, true));
+        final EditText numIn = input("Number, e.g. +919876543210", acc);
+        numIn.setInputType(InputType.TYPE_CLASS_PHONE);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(6);
+        st.addView(numIn, nlp);
+
+        final EditText goalIn = input("Purpose (for PAI AI Call via Vapi)", acc);
+        st.addView(goalIn, nlp);
+
+        LinearLayout r1 = row();
+        Button callBtn = btn("MAKE CALL", 0xFF3AF5B2, true);
+        callBtn.setOnClickListener(v -> confirmMakeCall(numIn.getText().toString().trim()));
+        Button aiBtn = btn("AI CALL (VAPI)", acc, true);
+        aiBtn.setOnClickListener(v -> confirmVapiCall(numIn.getText().toString().trim(), goalIn.getText().toString().trim()));
+        r1.addView(callBtn, lpWeight(1f, 6));
+        r1.addView(aiBtn, lpWeight(1f, 0));
+        st.addView(r1, nlp);
+
+        LinearLayout r2 = row();
+        Button pickBtn = btn("PICKUP CALL", 0xFF5AE8FF, false);
+        pickBtn.setOnClickListener(v -> pickupRingingCall());
+        Button hangBtn = btn("HANGUP (PERM)", 0xFFFF6E9C, false);
+        hangBtn.setOnClickListener(v -> confirmHangupCall());
+        r2.addView(pickBtn, lpWeight(1f, 6));
+        r2.addView(hangBtn, lpWeight(1f, 0));
+        st.addView(r2, nlp);
+        panelBody.addView(st);
+
+        LinearLayout note = card(0xFFFFBD61);
+        note.addView(txt("ANDROID TELECOM NOTE", 9f, 0xFFFFBD61, true, true));
+        note.addView(txt("• Pickup & Hangup use real TelecomManager APIs (require ANSWER_PHONE_CALLS + explicit confirmation).\n"
+                + "• Android 10+ blocks third-party apps from injecting AI audio into cellular uplink. "
+                + "Use AI CALL (VAPI) via Desktop PAI so PAI talks on your behalf over VoIP.", 10f, 0xFFB9CEE2, false, false));
+        panelBody.addView(note);
+    }
+
+    // ── 8. TASKS (Real Timed Reminders w/ AlarmManager) ──────────────────────
+    private void buildTasksView(final int acc) {
+        LinearLayout add = card(acc);
+        final EditText tIn = input("Reminder or task…", acc);
+        add.addView(tIn);
+        LinearLayout delays = row();
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = dp(6);
+        final int[] mins = {5, 15, 60, 1440};
+        final String[] ml = {"5m", "15m", "1h", "1d"};
+        for (int i = 0; i < 4; i++) {
+            final int m = mins[i];
+            Button mb = btn("+" + ml[i], acc, reminderDelayMin == m);
+            mb.setOnClickListener(v -> {
+                reminderDelayMin = m;
+                rebuildPanel();
+            });
+            delays.addView(mb, lpWeight(1f, i < 3 ? 4 : 0));
+        }
+        add.addView(delays, dlp);
+
+        Button saveBtn = btn("SET TIMED REMINDER (+" + reminderDelayMin + " MIN)", acc, true);
+        saveBtn.setOnClickListener(v -> {
+            String text = tIn.getText().toString().trim();
+            if (text.isEmpty()) return;
+            addReminder(text, reminderDelayMin);
+            tIn.setText("");
+        });
+        add.addView(saveBtn, dlp);
+        panelBody.addView(add);
+
+        LinearLayout list = card(acc);
+        JSONArray items = store.getArray("reminders");
+        if (items.length() == 0) {
+            list.addView(txt("No reminders set yet.", 11f, 0xFF9FBCD6, false, false));
+        } else {
+            for (int i = 0; i < items.length(); i++) {
+                final int idx = i;
+                JSONObject r = items.optJSONObject(i);
+                if (r == null) continue;
+                boolean done = r.optBoolean("done", false);
+                LinearLayout rr = row();
+                rr.setPadding(0, dp(4), 0, dp(4));
+                Button chk = btn(done ? "✓" : "○", done ? 0xFF3AF5B2 : acc, done);
+                chk.setOnClickListener(v -> toggleReminder(idx));
+                rr.addView(chk);
+                LinearLayout mid = col();
+                mid.setPadding(dp(8), 0, dp(6), 0);
+                mid.addView(txt(r.optString("text", ""), 11.5f, done ? 0x88A0C0DC : 0xFFEAF7FF, false, false));
+                mid.addView(txt(r.optString("when", ""), 8.8f, acc, false, true));
+                rr.addView(mid, lpWeight(1f, 4));
+                Button del = btn("×", 0xFFFF6E9C, false);
+                del.setOnClickListener(v -> deleteReminder(idx));
+                rr.addView(del);
+                list.addView(rr);
+            }
+        }
+        panelBody.addView(list);
+    }
+
+    // ── 9. PC (Desktop Connect + Auto-Update + Power + Media + Settings) ─────
+    private void buildPcView(final int acc) {
+        LinearLayout upd = card(pendingUpdate != null && pendingUpdate.isNewer ? 0xFF3AF5B2 : acc);
+        String myVer = AppUpdater.installedVersionName(this);
+        int myCode = AppUpdater.installedVersionCode(this);
+        upd.addView(txt("IN-APP UPDATE  ·  v" + myVer + " (code " + myCode + ")",
+                9.5f, pendingUpdate != null && pendingUpdate.isNewer ? 0xFF3AF5B2 : acc, true, true));
+        upd.addView(txt(updateStatus, 10f, 0xFFB0CBE3, false, false));
+        LinearLayout ur = row();
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.topMargin = dp(6);
+        Button chkBtn = btn(updateBusy ? "WORKING…" : "CHECK UPDATE", acc, false);
+        chkBtn.setEnabled(!updateBusy);
+        chkBtn.setOnClickListener(v -> checkForUpdatesAsync(false));
+        boolean canInstall = pendingUpdate != null && pendingUpdate.hasDirectApk && !updateBusy;
+        Button instBtn = btn(pendingUpdate != null && pendingUpdate.isNewer ? "INSTALL UPDATE" : "REINSTALL PC",
+                0xFF3AF5B2, pendingUpdate != null && pendingUpdate.isNewer);
+        instBtn.setEnabled(canInstall);
+        instBtn.setOnClickListener(v -> {
+            if (pendingUpdate != null) downloadAndInstallUpdate(pendingUpdate);
+        });
+        ur.addView(chkBtn, lpWeight(1f, 6));
+        ur.addView(instBtn, lpWeight(1f, 0));
+        upd.addView(ur, ulp);
+        panelBody.addView(upd);
+
+        LinearLayout link = card(store.isDesktopLinked() ? 0xFF3AF5B2 : acc);
+        link.addView(txt(store.isDesktopLinked() ? "DESKTOP LINKED: " + store.getDesktopUrl() : "DESKTOP DISCONNECTED",
+                9.5f, store.isDesktopLinked() ? 0xFF3AF5B2 : acc, true, true));
+        if (!lastDesktopInfo.isEmpty()) link.addView(txt(lastDesktopInfo, 9.8f, 0xFFB0CBE3, false, true));
+        LinearLayout lr = row();
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.topMargin = dp(6);
+        Button pair = btn(store.isDesktopLinked() ? "RE-PAIR PC" : "CONNECT PC", 0xFF3AF5B2, true);
+        pair.setOnClickListener(v -> showConnectDesktopDialog());
+        Button ping = btn("STATUS", acc, false);
+        ping.setOnClickListener(v -> pingSavedDesktop());
+        lr.addView(pair, lpWeight(1.2f, 6));
+        lr.addView(ping, lpWeight(0.8f, 0));
+        link.addView(lr, llp);
+        panelBody.addView(link);
+
+        // Media controls (Desktop if linked, else Android AudioManager media keys!)
+        LinearLayout med = card(0xFF00D4FF);
+        med.addView(txt(store.isDesktopLinked() ? "DESKTOP MEDIA CONTROL" : "PHONE MEDIA CONTROL", 9.5f, 0xFF00D4FF, true, true));
+        LinearLayout m1 = row();
+        String[] ma = {"prev", "play_pause", "next"};
+        String[] ml = {"⏮ PREV", "⏯ PLAY", "NEXT ⏭"};
+        for (int i = 0; i < 3; i++) {
+            final String a = ma[i];
+            Button mb = btn(ml[i], 0xFF00D4FF, i == 1);
+            mb.setOnClickListener(v -> sendMediaCommand(a));
+            m1.addView(mb, lpWeight(1f, i < 2 ? 4 : 0));
+        }
+        med.addView(m1, llp);
+        LinearLayout m2 = row();
+        String[] va = {"vol_down", "mute", "vol_up"};
+        String[] vl = {"VOL −", "MUTE", "VOL +"};
+        for (int i = 0; i < 3; i++) {
+            final String a = va[i];
+            Button vb = btn(vl[i], 0xFF00D4FF, false);
+            vb.setOnClickListener(v -> sendMediaCommand(a));
+            m2.addView(vb, lpWeight(1f, i < 2 ? 4 : 0));
+        }
+        med.addView(m2, llp);
+        panelBody.addView(med);
+
+        // Desktop Power Controls (all gated with explicit confirmation!)
+        LinearLayout pwr = card(0xFFFF6E9C);
+        pwr.addView(txt("SYSTEM POWER (CONFIRMATION REQUIRED)", 9.2f, 0xFFFF6E9C, true, true));
+        LinearLayout p1 = row();
+        String[] pa = {"lock", "sleep_display", "standby"};
+        String[] pl = {"LOCK", "SLEEP SCR", "STANDBY"};
+        for (int i = 0; i < 3; i++) {
+            final String a = pa[i];
+            Button pb = btn(pl[i], 0xFFFFBD61, false);
+            pb.setOnClickListener(v -> confirmPowerAction(a));
+            p1.addView(pb, lpWeight(1f, i < 2 ? 4 : 0));
+        }
+        pwr.addView(p1, llp);
+        LinearLayout p2 = row();
+        Button rest = btn("RESTART PC", 0xFFFFA45A, false);
+        rest.setOnClickListener(v -> confirmPowerAction("restart"));
+        Button shut = btn("SHUTDOWN PC", 0xFFFF4D6D, true);
+        shut.setOnClickListener(v -> confirmPowerAction("shutdown"));
+        p2.addView(rest, lpWeight(1f, 6));
+        p2.addView(shut, lpWeight(1f, 0));
+        pwr.addView(p2, llp);
+        panelBody.addView(pwr);
+
+        // Compact OS visual settings
+        LinearLayout cfg = card(acc);
+        cfg.addView(txt("ORB THEME & ORBIT", 9f, acc, true, true));
+        LinearLayout th = row();
+        for (int i = 0; i < HoloCanvasView.THEME_COLORS.length; i++) {
+            final int ti = i;
+            Button tb = btn(HoloCanvasView.THEME_NAMES[i], HoloCanvasView.THEME_COLORS[i], store.getThemeIdx() == i);
+            tb.setOnClickListener(v -> {
+                store.setThemeIdx(ti);
+                canvasView.setVisualPrefs(ti, store.getAutoOrbit(), store.getGlowLevel());
+                rebuildPanel();
+            });
+            th.addView(tb, lpWeight(1f, i < 3 ? 3 : 0));
+        }
+        cfg.addView(th, llp);
+        Button orbTog = btn("AUTO-ORBIT: " + (store.getAutoOrbit() ? "ON" : "OFF"), acc, store.getAutoOrbit());
+        orbTog.setOnClickListener(v -> {
+            boolean nxt = !store.getAutoOrbit();
+            store.setAutoOrbit(nxt);
+            canvasView.setVisualPrefs(store.getThemeIdx(), nxt, store.getGlowLevel());
+            rebuildPanel();
+        });
+        cfg.addView(orbTog, llp);
+        panelBody.addView(cfg);
+    }
+
+    // ── 10. TOOLS (Flight Finder + Mobile LeetCode Companion) ────────────────
+    private void buildToolsView(final int acc) {
+        LinearLayout tabs = row();
+        Button ft = btn("FLIGHT FINDER", acc, "flights".equals(toolsTab));
+        ft.setOnClickListener(v -> {
+            toolsTab = "flights";
+            rebuildPanel();
+        });
+        Button lt = btn("LEETCODE / DP", 0xFF3AF5B2, "leetcode".equals(toolsTab));
+        lt.setOnClickListener(v -> {
+            toolsTab = "leetcode";
+            rebuildPanel();
+            if (lastLeet == null) fetchLeetCodeAsync("daily");
+        });
+        tabs.addView(ft, lpWeight(1f, 6));
+        tabs.addView(lt, lpWeight(1f, 0));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.bottomMargin = dp(8);
+        panelBody.addView(tabs, tlp);
+
+        if ("flights".equals(toolsTab)) {
+            buildFlightsTab(acc);
+        } else {
+            buildLeetCodeTab(0xFF3AF5B2);
+        }
+    }
+
+    private void buildFlightsTab(final int acc) {
+        LinearLayout c = card(acc);
+        LinearLayout r1 = row();
+        final EditText orig = input("From (e.g. DEL)", acc);
+        final EditText dest = input("To (e.g. BOM)", acc);
+        r1.addView(orig, lpWeight(1f, 6));
+        r1.addView(dest, lpWeight(1f, 0));
+        c.addView(r1);
+        LinearLayout r2 = row();
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(6);
+        final EditText dep = input("Depart YYYY-MM-DD", acc);
+        final EditText ret = input("Return (optional)", acc);
+        r2.addView(dep, lpWeight(1f, 6));
+        r2.addView(ret, lpWeight(1f, 0));
+        c.addView(r2, rlp);
+        Button go = btn("COMPARE FLIGHTS", acc, true);
+        go.setOnClickListener(v -> searchFlightsAsync(orig.getText().toString(), dest.getText().toString(),
+                dep.getText().toString(), ret.getText().toString()));
+        c.addView(go, rlp);
+        panelBody.addView(c);
+
+        if (lastFlights != null) {
+            LinearLayout res = card(0xFF3AF5B2);
+            final String route = lastFlights.optString("origin") + " → " + lastFlights.optString("destination")
+                    + "  " + lastFlights.optString("date");
+            res.addView(txt(route, 12.5f, 0xFFF2FBFF, true, true));
+            final String gf = lastFlights.optString("google_flights_url", "");
+            final String sk = lastFlights.optString("skyscanner_url", "");
+            LinearLayout br = row();
+            Button g = btn("GOOGLE FLIGHTS", acc, true);
+            g.setOnClickListener(v -> openUrl(gf));
+            Button s = btn("SKYSCANNER", 0xFF3AF5B2, false);
+            s.setOnClickListener(v -> openUrl(sk.isEmpty() ? gf : sk));
+            br.addView(g, lpWeight(1f, 4));
+            br.addView(s, lpWeight(1f, 0));
+            res.addView(br, rlp);
+            Button save = btn("SAVE ITINERARY", 0xFFFFBD61, false);
+            save.setOnClickListener(v -> {
+                JSONArray saved = store.getArray("flights");
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("route", route);
+                    o.put("url", gf);
+                    JSONArray na = new JSONArray();
+                    na.put(o);
+                    for (int i = 0; i < saved.length() && i < 9; i++) na.put(saved.opt(i));
+                    store.putArray("flights", na);
+                    toast("Itinerary saved.");
+                    rebuildPanel();
+                } catch (Exception ignored) {
+                }
+            });
+            res.addView(save, rlp);
+            panelBody.addView(res);
+        }
+
+        JSONArray saved = store.getArray("flights");
+        if (saved.length() > 0) {
+            LinearLayout sc = card(acc);
+            sc.addView(txt("SAVED ITINERARIES", 9f, acc, true, true));
+            for (int i = 0; i < Math.min(5, saved.length()); i++) {
+                final JSONObject it = saved.optJSONObject(i);
+                if (it == null) continue;
+                TextView tv = txt("▸ " + it.optString("route", ""), 11f, 0xFFEAF7FF, false, false);
+                tv.setPadding(0, dp(4), 0, dp(2));
+                tv.setOnClickListener(v -> openUrl(it.optString("url", "")));
+                sc.addView(tv);
+            }
+            panelBody.addView(sc);
+        }
+    }
+
+    private void buildLeetCodeTab(final int acc) {
+        LinearLayout top = card(acc);
+        final EditText q = input("daily or search problem (e.g. knapsack)", acc);
+        top.addView(q);
+        LinearLayout br = row();
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(6);
+        Button fetch = btn("FETCH", acc, true);
+        fetch.setOnClickListener(v -> fetchLeetCodeAsync(q.getText().toString().trim()));
+        Button daily = btn("DAILY", 0xFFFFBD61, false);
+        daily.setOnClickListener(v -> fetchLeetCodeAsync("daily"));
+        br.addView(fetch, lpWeight(1.2f, 6));
+        br.addView(daily, lpWeight(0.8f, 0));
+        top.addView(br, blp);
+
+        JSONObject solved = store.getObject("lc_solved");
+        top.addView(txt("SOLVED TRACKER: " + solved.length() + " PROBLEMS", 9f, 0xFF3AF5B2, true, true));
+        panelBody.addView(top);
+
+        if (lastLeet != null) {
+            String hint = lastLeet.optString("hint", "").trim();
+            if (!hint.isEmpty()) {
+                LinearLayout hc = card(0xFFFFBD61);
+                hc.addView(txt("PAI DP / APPROACH HINT", 9f, 0xFFFFBD61, true, true));
+                hc.addView(txt(hint, 10.5f, 0xFFEAF7FF, false, false));
+                panelBody.addView(hc);
+            }
+            JSONArray probs = lastLeet.optJSONArray("problems");
+            if (probs != null) {
+                for (int i = 0; i < probs.length(); i++) {
+                    final JSONObject p = probs.optJSONObject(i);
+                    if (p == null) continue;
+                    final String slug = p.optString("slug", "");
+                    final boolean isSolved = solved.optBoolean(slug, false);
+                    LinearLayout pc = card(isSolved ? 0xFF3AF5B2 : acc);
+                    pc.addView(txt(p.optString("id") + ". " + p.optString("title"), 12f, 0xFFF2FBFF, true, false));
+                    pc.addView(txt(p.optString("difficulty") + " · AC " + p.optDouble("ac_rate", 0) + "% · " + p.optString("tags"),
+                            9.2f, 0xFF9EC3DF, false, true));
+                    LinearLayout ar = row();
+                    Button op = btn("OPEN LC", acc, false);
+                    op.setOnClickListener(v -> openUrl(p.optString("url")));
+                    Button mk = btn(isSolved ? "SOLVED ✓" : "MARK SOLVED", 0xFF3AF5B2, isSolved);
+                    mk.setOnClickListener(v -> {
+                        JSONObject s = store.getObject("lc_solved");
+                        try {
+                            if (isSolved) s.remove(slug);
+                            else s.put(slug, true);
+                            store.putObject("lc_solved", s);
+                            rebuildPanel();
+                        } catch (Exception ignored) {
+                        }
+                    });
+                    ar.addView(op, lpWeight(1f, 6));
+                    ar.addView(mk, lpWeight(1f, 0));
+                    pc.addView(ar, blp);
+                    panelBody.addView(pc);
+                }
+            }
+        }
+    }
+
+    // ── Async Real Backend Actions ───────────────────────────────────────────
+    private void fetchBriefAsync() {
+        bg.execute(() -> {
+            try {
+                final JSONObject res;
+                if (store.isDesktopLinked()) {
+                    res = bridge.get("/api/mobile/brief");
+                } else {
+                    res = new JSONObject();
+                    JSONArray hls = new JSONArray();
+                    for (JSONObject item : NetServices.fetchGoogleNewsRss("", 6)) hls.put(item);
+                    res.put("ok", true);
+                    res.put("headlines", hls);
+                }
+                ui.post(() -> {
+                    lastBrief = res;
+                    if ("brief".equals(currentApp)) rebuildPanel();
+                });
+            } catch (Exception e) {
+                toast("Brief error: " + e.getMessage());
+            }
+        });
+    }
+
+    private void addMonitorTopic(String topic) {
+        JSONArray arr = store.getArray("monitors");
+        try {
+            JSONObject o = new JSONObject();
+            o.put("topic", topic);
+            o.put("last_title", "");
+            arr.put(o);
+            store.putArray("monitors", arr);
+        } catch (Exception ignored) {
+        }
+        if (store.isDesktopLinked()) {
+            bg.execute(() -> {
+                try {
+                    JSONObject b = new JSONObject();
+                    b.put("topic", topic);
+                    bridge.post("/api/mobile/monitors", b);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+        rebuildPanel();
+    }
+
+    private void checkMonitorsNowAsync() {
+        bg.execute(() -> {
+            int alerts = 0;
+            JSONArray arr = store.getArray("monitors");
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject mo = arr.optJSONObject(i);
+                if (mo == null) continue;
+                String topic = mo.optString("topic", "");
+                try {
+                    List<JSONObject> items = NetServices.fetchGoogleNewsRss(topic, 1);
+                    if (!items.isEmpty()) {
+                        String title = items.get(0).optString("title", "");
+                        if (!title.isEmpty() && !title.equals(mo.optString("last_title", ""))) {
+                            mo.put("last_title", title);
+                            AlertReceiver.showNotification(MainActivity.this, 5000 + i, "PAI Alert: " + topic, title);
+                            alerts++;
+                        }
                     }
+                } catch (Exception ignored) {
+                }
+            }
+            store.putArray("monitors", arr);
+            toast(alerts > 0 ? alerts + " new topic alert(s)!" : "No new headlines yet.");
+        });
+    }
+
+    private void fetchWeatherWithGps() {
+        if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_PERM_LOC);
+            return;
+        }
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            Location loc = null;
+            if (lm != null) {
+                loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                if (loc == null) loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+            }
+            if (loc != null) {
+                fetchWeatherAsync(loc.getLatitude(), loc.getLongitude(), null);
+            } else {
+                fetchWeatherAsync(null, null, "New Delhi");
+            }
+        } catch (SecurityException e) {
+            fetchWeatherAsync(null, null, "New Delhi");
+        }
+    }
+
+    private void fetchWeatherAsync(final Double lat, final Double lon, final String city) {
+        bg.execute(() -> {
+            try {
+                final JSONObject res;
+                if (store.isDesktopLinked()) {
+                    JSONObject body = new JSONObject();
+                    if (lat != null && lon != null) {
+                        body.put("lat", lat);
+                        body.put("lon", lon);
+                    } else if (city != null && !city.isEmpty()) {
+                        body.put("city", city);
+                    }
+                    res = bridge.post("/api/mobile/weather", body);
+                } else {
+                    res = NetServices.fetchWeather(lat, lon, city);
+                }
+                if (res.optBoolean("ok", false)) {
+                    JSONArray al = res.optJSONArray("alerts");
+                    if (al != null && al.length() > 0) {
+                        AlertReceiver.showNotification(MainActivity.this, 9001, "PAI Weather Alert", al.optString(0));
+                    }
+                    ui.post(() -> {
+                        lastWeather = res;
+                        if ("weather".equals(currentApp)) rebuildPanel();
+                    });
+                } else {
+                    toast(res.optString("error", "Weather lookup failed."));
+                }
+            } catch (Exception e) {
+                toast("Weather error: " + e.getMessage());
+            }
+        });
+    }
+
+    private void runSearchAsync(final String query, final String mode) {
+        if (query.isEmpty()) return;
+        bg.execute(() -> {
+            try {
+                final JSONObject res;
+                if (store.isDesktopLinked()) {
+                    JSONObject body = new JSONObject();
+                    body.put("query", query);
+                    body.put("mode", mode);
+                    res = bridge.post("/api/mobile/search", body);
+                } else {
+                    res = NetServices.searchWebStandalone(query, mode);
+                }
+                ui.post(() -> {
+                    lastSearch = res;
+                    if ("search".equals(currentApp)) rebuildPanel();
+                });
+            } catch (Exception e) {
+                toast("Search failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private void searchFlightsAsync(final String o, final String d, final String dep, final String ret) {
+        if (o.trim().isEmpty() || d.trim().isEmpty()) {
+            toast("Enter origin and destination codes (e.g. DEL, BOM).");
+            return;
+        }
+        bg.execute(() -> {
+            try {
+                final JSONObject res;
+                if (store.isDesktopLinked()) {
+                    JSONObject body = new JSONObject();
+                    body.put("origin", o.trim());
+                    body.put("destination", d.trim());
+                    body.put("date", dep.trim());
+                    body.put("return_date", ret.trim());
+                    res = bridge.post("/api/mobile/flights", body);
+                } else {
+                    res = NetServices.buildFlightSearch(o, d, dep.trim(), ret.trim());
+                }
+                ui.post(() -> {
+                    lastFlights = res;
+                    if ("tools".equals(currentApp)) rebuildPanel();
+                });
+            } catch (Exception e) {
+                toast("Flight search failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private void fetchLeetCodeAsync(final String query) {
+        bg.execute(() -> {
+            try {
+                final JSONObject res;
+                if (store.isDesktopLinked()) {
+                    JSONObject b = new JSONObject();
+                    b.put("query", query.isEmpty() ? "daily" : query);
+                    res = bridge.post("/api/mobile/leetcode", b);
+                } else {
+                    res = NetServices.fetchLeetCode(query);
+                }
+                ui.post(() -> {
+                    lastLeet = res;
+                    if ("tools".equals(currentApp)) rebuildPanel();
+                });
+            } catch (Exception e) {
+                toast("LeetCode error: " + e.getMessage());
+            }
+        });
+    }
+
+    private void fetchDesktopImagesAsync() {
+        if (!store.isDesktopLinked()) {
+            toast("Connect Desktop PAI first to load HoloImages.");
+            showConnectDesktopDialog();
+            return;
+        }
+        bg.execute(() -> {
+            try {
+                JSONObject res = bridge.get("/api/mobile/images");
+                desktopImages = res.optJSONArray("images") == null ? new JSONArray() : res.optJSONArray("images");
+                activeImageIdx = 0;
+                if (desktopImages.length() > 0) loadDesktopImageAt(0);
+                else toast("No PAI images found yet.");
+            } catch (Exception e) {
+                toast("Images error: " + e.getMessage());
+            }
+        });
+    }
+
+    private void loadDesktopImageAt(final int idx) {
+        if (idx < 0 || idx >= desktopImages.length()) return;
+        final JSONObject item = desktopImages.optJSONObject(idx);
+        if (item == null) return;
+        bg.execute(() -> {
+            try {
+                final Bitmap bmp = bridge.fetchImage(item.optString("url", ""));
+                ui.post(() -> {
+                    activeBitmap = bmp;
+                    activeImageCaption = item.optString("label", item.optString("name", "PAI Image"));
+                    if ("images".equals(currentApp)) rebuildPanel();
+                });
+            } catch (Exception e) {
+                toast("Image load failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private void generatePaiImageAsync(final String prompt) {
+        if (prompt.isEmpty()) return;
+        if (!store.isDesktopLinked()) {
+            toast("Connect Desktop PAI to generate via HoloStudio.");
+            showConnectDesktopDialog();
+            return;
+        }
+        toast("Generating image on Desktop PAI…");
+        bg.execute(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("prompt", prompt);
+                final JSONObject res = bridge.post("/api/mobile/images/generate", b);
+                if (res.optBoolean("ok", false)) {
+                    final Bitmap bmp = bridge.fetchImage(res.optString("url", ""));
+                    ui.post(() -> {
+                        activeBitmap = bmp;
+                        activeImageCaption = prompt + " (" + res.optString("mode", "holo") + ")";
+                        if ("images".equals(currentApp)) rebuildPanel();
+                    });
+                    fetchDesktopImagesAsync();
+                }
+            } catch (Exception e) {
+                toast("Generate failed: " + e.getMessage());
+            }
+        });
+    }
+
+    // ── Messaging, Power, Media, Calls & Desktop Pairing ─────────────────────
+    private void openMessagingApp(String platform, String receiver, String message) {
+        try {
+            if ("whatsapp".equals(platform)) {
+                String digits = receiver.replaceAll("[^0-9]", "");
+                if (!digits.isEmpty()) {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://wa.me/" + digits + "?text=" + URLEncoder.encode(message, "UTF-8"))));
+                    return;
+                }
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("text/plain");
+                send.setPackage("com.whatsapp");
+                send.putExtra(Intent.EXTRA_TEXT, message);
+                startActivity(send);
+            } else {
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("text/plain");
+                send.setPackage("org.telegram.messenger");
+                send.putExtra(Intent.EXTRA_TEXT, message);
+                startActivity(send);
+            }
+        } catch (Exception e) {
+            Intent fallback = new Intent(Intent.ACTION_SEND);
+            fallback.setType("text/plain");
+            fallback.putExtra(Intent.EXTRA_TEXT, message);
+            startActivity(Intent.createChooser(fallback, "Send via"));
+        }
+    }
+
+    private void sendViaDesktopMessage(final String platform, final String receiver, final String msg) {
+        if (!store.isDesktopLinked()) {
+            toast("Connect Desktop PAI first.");
+            return;
+        }
+        if (receiver.isEmpty() || msg.isEmpty()) {
+            toast("Enter receiver and message.");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Send via Desktop PAI?")
+                .setMessage("Platform: " + platform + "\nTo: " + receiver + "\n\n" + msg)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send", (d, w) -> bg.execute(() -> {
+                    try {
+                        JSONObject b = new JSONObject();
+                        b.put("platform", platform);
+                        b.put("receiver", receiver);
+                        b.put("message", msg);
+                        b.put("confirmed", true);
+                        JSONObject res = bridge.post("/api/mobile/message", b);
+                        toast(res.optString("result", "Sent."));
+                    } catch (Exception e) {
+                        toast("Send failed: " + e.getMessage());
+                    }
+                })).show();
+    }
+
+    private void showConnectDesktopDialog() {
+        LinearLayout box = col();
+        box.setPadding(dp(20), dp(10), dp(20), dp(4));
+        final EditText urlIn = new EditText(this);
+        urlIn.setHint("http://192.168.x.x:8000 (NOT localhost)");
+        urlIn.setText(store.getDesktopUrl());
+        urlIn.setSingleLine(true);
+        box.addView(urlIn);
+        final EditText keyIn = new EditText(this);
+        keyIn.setHint("6-char key OR paste pai://connect link");
+        keyIn.setSingleLine(true);
+        box.addView(keyIn);
+        Button testBtn = btn("TEST CONNECTION (PING)", 0xFF00D4FF, false);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(8);
+        testBtn.setOnClickListener(v -> {
+            final String u = urlIn.getText().toString().trim();
+            if (u.toLowerCase(Locale.ROOT).contains("localhost") || u.contains("127.0.0.1")) {
+                toast("On Android, localhost means your phone. Use your PC's Wi-Fi IP.");
+                return;
+            }
+            if (u.isEmpty()) {
+                toast("Enter your PC's Wi-Fi URL first.");
+                return;
+            }
+            bg.execute(() -> {
+                try {
+                    JSONObject p = bridge.ping(u);
+                    toast("PC reachable: " + p.optString("host", "PAI") + " (ok=" + p.optBoolean("ok", false) + ")");
+                } catch (Exception e) {
+                    toast("Unreachable (" + e.getMessage() + "). Check same Wi-Fi & Firewall.");
+                }
+            });
+        });
+        box.addView(testBtn, tlp);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Connect to Desktop PAI (In-App)")
+                .setMessage("Use your PC's Wi-Fi IP (not localhost) + the 6-char key printed by `python -m dashboard.mobile_api`.\nBoth devices must be on the same Wi-Fi.")
+                .setView(box)
+                .setNeutralButton("Disconnect", (d, w) -> {
+                    store.setDesktopSession("", "", "");
+                    updateDesktopPill();
+                    toast("Disconnected.");
                 })
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Connect", (d, w) -> {
+                    String u = urlIn.getText().toString().trim();
+                    String k = keyIn.getText().toString().trim();
+                    if (k.toLowerCase(Locale.ROOT).startsWith("pai://connect")) {
+                        Uri parsed = Uri.parse(k);
+                        if (parsed.getQueryParameter("url") != null) u = parsed.getQueryParameter("url");
+                        if (parsed.getQueryParameter("key") != null) k = parsed.getQueryParameter("key");
+                    }
+                    if (u.toLowerCase(Locale.ROOT).contains("localhost") || u.contains("127.0.0.1")) {
+                        toast("On Android, localhost means your phone. Use your PC's Wi-Fi IP.");
+                        return;
+                    }
+                    if (u.isEmpty() || k.isEmpty()) {
+                        toast("Enter URL and key.");
+                        return;
+                    }
+                    final String finalU = u;
+                    final String finalK = k;
+                    bg.execute(() -> {
+                        try {
+                            JSONObject res = bridge.login(finalU, finalK);
+                            if (res.optBoolean("ok", false)) {
+                                ui.post(() -> {
+                                    updateDesktopPill();
+                                    toast("Connected to Desktop PAI!");
+                                    pingSavedDesktop();
+                                    checkForUpdatesAsync(true);
+                                    if (!currentApp.isEmpty()) rebuildPanel();
+                                });
+                            } else {
+                                toast(res.optString("error", "Invalid or expired key (check matching server window)."));
+                            }
+                        } catch (Exception e) {
+                            toast("Connect failed: " + e.getMessage());
+                        }
+                    });
+                }).show();
+    }
+
+    private void checkForUpdatesAsync(final boolean silent) {
+        if (updateBusy) return;
+        updateBusy = true;
+        updateStatus = store.isDesktopLinked() ? "Checking Desktop PAI for newer APK…" : "Checking GitHub Releases…";
+        if ("pc".equals(currentApp)) rebuildPanel();
+        final int myCode = AppUpdater.installedVersionCode(this);
+        final String myName = AppUpdater.installedVersionName(this);
+
+        bg.execute(() -> {
+            AppUpdater.UpdateInfo info = null;
+            String err = "";
+            if (store.isDesktopLinked()) {
+                try {
+                    info = AppUpdater.checkDesktop(store, bridge, myCode, myName);
+                } catch (Exception e) {
+                    err = e.getMessage() == null ? "Desktop check failed" : e.getMessage();
+                }
+            }
+            if (info == null) {
+                try {
+                    info = AppUpdater.checkGitHub(myName);
+                } catch (Exception e) {
+                    if (err.isEmpty()) err = e.getMessage() == null ? "GitHub check failed" : e.getMessage();
+                }
+            }
+            final AppUpdater.UpdateInfo found = info;
+            final String failMsg = err;
+            ui.post(() -> {
+                updateBusy = false;
+                if (found == null) {
+                    updateStatus = "Update check failed: " + failMsg;
+                    if (!silent) toast(updateStatus);
+                } else {
+                    pendingUpdate = found;
+                    String srcLbl = "desktop".equals(found.source) ? "Desktop PC (Wi-Fi)" : "GitHub Releases";
+                    if (found.isNewer && found.hasDirectApk) {
+                        updateStatus = "Update ready: v" + found.versionName + " from " + srcLbl + " · " + found.notes;
+                        AlertReceiver.showNotification(MainActivity.this, 7701,
+                                "PAI Update Ready: v" + found.versionName, "Tap to update directly from " + srcLbl);
+                        showUpdatePromptDialog(found);
+                    } else if (found.isNewer) {
+                        updateStatus = "v" + found.versionName + " on GitHub has no raw .apk asset (zip only). Use Desktop Wi-Fi sync or attach .apk to release.";
+                        if (!silent) toast(updateStatus);
+                    } else {
+                        updateStatus = "Up to date (latest v" + found.versionName + " on " + srcLbl + ").";
+                        if (!silent) toast(updateStatus);
+                    }
+                }
+                if ("pc".equals(currentApp)) rebuildPanel();
+            });
+        });
+    }
+
+    private void showUpdatePromptDialog(final AppUpdater.UpdateInfo info) {
+        String src = "desktop".equals(info.source) ? "Desktop PAI over Wi-Fi" : "GitHub Releases";
+        new AlertDialog.Builder(this)
+                .setTitle("Update Available: v" + info.versionName)
+                .setMessage("Ready to download & install directly from " + src + ".\n" + info.notes
+                        + "\n\nNo browser or GitHub download needed.")
+                .setNegativeButton("Later", null)
+                .setPositiveButton("Update Now", (d, w) -> downloadAndInstallUpdate(info))
                 .show();
     }
 
-    private void showPrepareCallDialog() {
-        LinearLayout fields = new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
-        fields.setPadding(48, 20, 48, 8);
-        final EditText number = new EditText(this);
-        number.setHint("International number, e.g. +15555550100");
-        number.setInputType(InputType.TYPE_CLASS_PHONE);
-        fields.addView(number);
-        final EditText goal = new EditText(this);
-        goal.setHint("Call purpose");
-        goal.setFilters(new InputFilter[]{new InputFilter.LengthFilter(400)});
-        fields.addView(goal);
+    private void downloadAndInstallUpdate(final AppUpdater.UpdateInfo info) {
+        if (updateBusy) return;
+        updateBusy = true;
+        updateStatus = "Downloading v" + info.versionName + "… 0%";
+        if ("pc".equals(currentApp)) rebuildPanel();
+        bg.execute(() -> {
+            try {
+                AppUpdater.downloadAndVerify(MainActivity.this, info, new AppUpdater.ProgressCallback() {
+                    private int lastPct = -1;
+                    @Override
+                    public void onProgress(final int pct, long doneBytes, long totalBytes) {
+                        if (pct >= 0 && pct != lastPct && (pct % 10 == 0 || pct == 100)) {
+                            lastPct = pct;
+                            ui.post(() -> {
+                                updateStatus = "Downloading v" + info.versionName + "… " + pct + "%";
+                                if ("pc".equals(currentApp)) rebuildPanel();
+                            });
+                        }
+                    }
+                });
+                ui.post(() -> {
+                    updateBusy = false;
+                    updateStatus = "Verified! Launching Android installer…";
+                    boolean started = AppUpdater.launchInstall(MainActivity.this);
+                    if (!started) {
+                        updateStatus = "Enable 'Allow from this source', then tap INSTALL UPDATE again.";
+                        toast(updateStatus);
+                    }
+                    if ("pc".equals(currentApp)) rebuildPanel();
+                });
+            } catch (Exception e) {
+                final String msg = e.getMessage() == null ? "Download failed" : e.getMessage();
+                ui.post(() -> {
+                    updateBusy = false;
+                    updateStatus = "Update failed: " + msg;
+                    toast(updateStatus);
+                    if ("pc".equals(currentApp)) rebuildPanel();
+                });
+            }
+        });
+    }
 
-        final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Prepare AI Call")
-                .setMessage("Creates a JSON request to share with the desktop PAI caller. No call is placed directly.")
-                .setView(fields)
+    private void pingSavedDesktop() {
+        bg.execute(() -> {
+            try {
+                JSONObject st = bridge.get("/api/mobile/status");
+                JSONObject sys = st.optJSONObject("system");
+                lastDesktopInfo = sys == null ? "Connected" :
+                        ("CPU " + sys.optDouble("cpu_percent", 0) + "% · RAM " + sys.optDouble("ram_percent", 0)
+                                + "% · Vapi " + (st.optBoolean("vapi_ready", false) ? "READY" : "OFF"));
+                ui.post(() -> {
+                    updateDesktopPill();
+                    if ("pc".equals(currentApp)) rebuildPanel();
+                });
+            } catch (Exception e) {
+                lastDesktopInfo = "Offline: " + e.getMessage();
+                ui.post(() -> {
+                    updateDesktopPill();
+                    if ("pc".equals(currentApp)) rebuildPanel();
+                });
+            }
+        });
+    }
+
+    private void confirmPowerAction(final String action) {
+        if (!store.isDesktopLinked()) {
+            toast("Connect Desktop PAI first.");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Confirm Desktop Action")
+                .setMessage("Execute '" + action.toUpperCase(Locale.ROOT) + "' on your connected desktop PC?")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Share", null)
-                .create();
-        dialog.setOnShowListener(ignored ->
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                    String n = number.getText().toString().trim();
-                    String g = goal.getText().toString().trim();
-                    if (!n.matches("\\+[1-9]\\d{7,14}")) {
-                        number.setError("Enter an international number");
-                        return;
-                    }
-                    if (g.isEmpty()) {
-                        goal.setError("Enter a purpose");
-                        return;
-                    }
+                .setPositiveButton("Confirm", (d, w) -> bg.execute(() -> {
                     try {
-                        JSONObject obj = new JSONObject();
-                        obj.put("number", n);
-                        obj.put("goal", g);
-                        Intent share = new Intent(Intent.ACTION_SEND);
-                        share.setType("text/plain");
-                        share.putExtra(Intent.EXTRA_TEXT, obj.toString());
-                        holoView.setCallArmed(true);
-                        startActivity(Intent.createChooser(share, "Share call request"));
-                        dialog.dismiss();
-                    } catch (JSONException ignoredEx) {
+                        JSONObject b = new JSONObject();
+                        b.put("action", action);
+                        b.put("confirmed", true);
+                        JSONObject res = bridge.post("/api/mobile/power", b);
+                        toast(res.optString("message", "Command sent."));
+                    } catch (Exception e) {
+                        toast("Power failed: " + e.getMessage());
                     }
-                }));
-        dialog.show();
+                })).show();
+    }
+
+    private void sendMediaCommand(final String action) {
+        if (store.isDesktopLinked()) {
+            bg.execute(() -> {
+                try {
+                    JSONObject b = new JSONObject();
+                    b.put("action", action);
+                    bridge.post("/api/mobile/media", b);
+                } catch (Exception e) {
+                    toast("Media failed: " + e.getMessage());
+                }
+            });
+            return;
+        }
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        if ("vol_up".equals(action)) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+        else if ("vol_down".equals(action)) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+        else if ("mute".equals(action)) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI);
+        else {
+            int kc = "next".equals(action) ? KeyEvent.KEYCODE_MEDIA_NEXT
+                    : "prev".equals(action) ? KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, kc));
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, kc));
+        }
+    }
+
+    private void confirmMakeCall(final String number) {
+        if (number.isEmpty()) {
+            toast("Enter phone number first.");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Place Call?")
+                .setMessage("Call " + number + " from this phone?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Call", (d, w) -> {
+                    if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE}, REQ_PERM_CALL);
+                        startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + number)));
+                        return;
+                    }
+                    startActivity(new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + number)));
+                }).show();
+    }
+
+    private void confirmVapiCall(final String number, final String goal) {
+        if (!store.isDesktopLinked()) {
+            toast("Connect Desktop PAI to trigger Vapi AI calls.");
+            return;
+        }
+        if (number.isEmpty() || goal.isEmpty()) {
+            toast("Enter international number and call purpose.");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Confirm AI Call (Vapi)")
+                .setMessage("PAI will request an AI call to " + number + ":\n\n" + goal + "\n\nRecipient consent required.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Request Call", (d, w) -> bg.execute(() -> {
+                    try {
+                        JSONObject b = new JSONObject();
+                        b.put("number", number);
+                        b.put("goal", goal);
+                        b.put("confirmed", true);
+                        JSONObject res = bridge.post("/api/mobile/call", b);
+                        toast(res.optBoolean("ok", false) ? "AI Call ID: " + res.optString("call_id") : res.optString("error", "Call failed"));
+                    } catch (Exception e) {
+                        toast("AI call error: " + e.getMessage());
+                    }
+                })).show();
+    }
+
+    private void pickupRingingCall() {
+        if (Build.VERSION.SDK_INT < 26) {
+            toast("Pickup requires Android 8.0+.");
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_PHONE_STATE}, REQ_PERM_ANSWER);
+            return;
+        }
+        TelecomManager tm = (TelecomManager) getSystemService(Context.TELECOM_SERVICE);
+        if (tm != null) {
+            tm.acceptRingingCall();
+            toast("Accepting ringing call…");
+        }
+    }
+
+    private void confirmHangupCall() {
+        new AlertDialog.Builder(this)
+                .setTitle("Hang Up Call?")
+                .setMessage("End the active phone call now?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("End Call", (d, w) -> {
+                    if (Build.VERSION.SDK_INT < 28) {
+                        toast("Programmatic hangup requires Android 9+.");
+                        return;
+                    }
+                    if (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{Manifest.permission.ANSWER_PHONE_CALLS}, REQ_PERM_ANSWER);
+                        return;
+                    }
+                    TelecomManager tm = (TelecomManager) getSystemService(Context.TELECOM_SERVICE);
+                    if (tm != null) {
+                        boolean ok = tm.endCall();
+                        toast(ok ? "Call ended." : "No active call or restricted.");
+                    }
+                }).show();
+    }
+
+    private String readCallState() {
+        try {
+            TelephonyManager tm = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm == null) return "UNKNOWN";
+            int st = tm.getCallState();
+            if (st == TelephonyManager.CALL_STATE_RINGING) return "RINGING";
+            if (st == TelephonyManager.CALL_STATE_OFFHOOK) return "IN CALL";
+            return "IDLE";
+        } catch (SecurityException e) {
+            return "GRANT READ_PHONE_STATE";
+        }
+    }
+
+    // ── Reminders (AlarmManager) ─────────────────────────────────────────────
+    private void addReminder(String text, int delayMin) {
+        long at = System.currentTimeMillis() + delayMin * 60_000L;
+        String when = new SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(new Date(at));
+        int id = (int) (System.currentTimeMillis() & 0x7FFFFFF);
+        JSONArray arr = store.getArray("reminders");
+        try {
+            JSONObject r = new JSONObject();
+            r.put("id", id);
+            r.put("text", text);
+            r.put("when", when);
+            r.put("at", at);
+            r.put("done", false);
+            JSONArray na = new JSONArray();
+            na.put(r);
+            for (int i = 0; i < arr.length(); i++) na.put(arr.opt(i));
+            store.putArray("reminders", na);
+        } catch (Exception ignored) {
+        }
+        Intent intent = new Intent(this, AlertReceiver.class);
+        intent.putExtra(AlertReceiver.EXTRA_TITLE, "PAI Reminder");
+        intent.putExtra(AlertReceiver.EXTRA_BODY, text);
+        intent.putExtra(AlertReceiver.EXTRA_ID, id);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getBroadcast(this, id, intent, flags);
+        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        if (am != null) {
+            am.set(AlarmManager.RTC_WAKEUP, at, pi);
+        }
+        toast("Reminder set for " + when);
+        rebuildPanel();
+    }
+
+    private void toggleReminder(int idx) {
+        JSONArray arr = store.getArray("reminders");
+        JSONObject o = arr.optJSONObject(idx);
+        if (o != null) {
+            try {
+                o.put("done", !o.optBoolean("done", false));
+                store.putArray("reminders", arr);
+            } catch (Exception ignored) {
+            }
+        }
+        rebuildPanel();
+    }
+
+    private void deleteReminder(int idx) {
+        JSONArray arr = store.getArray("reminders");
+        JSONArray na = new JSONArray();
+        for (int i = 0; i < arr.length(); i++) if (i != idx) na.put(arr.opt(i));
+        store.putArray("reminders", na);
+        rebuildPanel();
+    }
+
+    // ── Installed apps + Voice NLU router ────────────────────────────────────
+    private void loadInstalledAppsAsync() {
+        bg.execute(() -> {
+            PackageManager pm = getPackageManager();
+            Intent main = new Intent(Intent.ACTION_MAIN, null);
+            main.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> ris = pm.queryIntentActivities(main, 0);
+            final List<AppEntry> out = new ArrayList<>();
+            for (ResolveInfo ri : ris) {
+                String lbl = ri.loadLabel(pm).toString();
+                String pkg = ri.activityInfo.packageName;
+                if (!pkg.equals(getPackageName())) out.add(new AppEntry(lbl, pkg));
+            }
+            Collections.sort(out, new Comparator<AppEntry>() {
+                @Override
+                public int compare(AppEntry a, AppEntry b) {
+                    return a.label.compareToIgnoreCase(b.label);
+                }
+            });
+            ui.post(() -> {
+                installedApps = out;
+                if ("apps".equals(currentApp)) rebuildPanel();
+            });
+        });
+    }
+
+    private void launchPackage(String pkg, String label) {
+        Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (i != null) {
+            startActivity(i);
+            toast("Opening " + label);
+        } else {
+            toast("Cannot launch " + label);
+        }
+    }
+
+    private void startVoiceInput() {
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to PAI Compact OS");
+        try {
+            startActivityForResult(i, REQ_SPEECH);
+        } catch (Exception e) {
+            toast("No speech app available.");
+        }
+    }
+
+    private void handleNaturalCommand(String raw) {
+        if (raw == null || raw.isEmpty()) return;
+        String q = raw.toLowerCase(Locale.ROOT).trim();
+
+        if (q.startsWith("open ")) {
+            String target = q.substring(5).trim();
+            for (AppEntry ae : installedApps) {
+                if (ae.label.toLowerCase(Locale.ROOT).contains(target)) {
+                    speak("Opening " + ae.label);
+                    launchPackage(ae.pkg, ae.label);
+                    return;
+                }
+            }
+            toast("App not found: " + target);
+            return;
+        }
+        if (q.startsWith("weather")) {
+            String city = q.replaceFirst("weather( in| for)?", "").trim();
+            canvasView.openAppById("weather");
+            if (city.isEmpty()) fetchWeatherWithGps();
+            else fetchWeatherAsync(null, null, city);
+            return;
+        }
+        if (q.startsWith("search ") || q.startsWith("find ")) {
+            String term = raw.substring(raw.indexOf(' ') + 1).trim();
+            canvasView.openAppById("search");
+            runSearchAsync(term, "general");
+            return;
+        }
+        if (q.contains("remind")) {
+            addReminder(raw, 15);
+            speak("Reminder set for 15 minutes from now.");
+            canvasView.openAppById("tasks");
+            return;
+        }
+        if (q.contains("leetcode") || q.contains("dp")) {
+            toolsTab = "leetcode";
+            canvasView.openAppById("tools");
+            fetchLeetCodeAsync("daily");
+            return;
+        }
+        if (q.contains("flight")) {
+            toolsTab = "flights";
+            canvasView.openAppById("tools");
+            return;
+        }
+        if (q.contains("image") || q.contains("holo")) {
+            canvasView.openAppById("images");
+            return;
+        }
+        if (q.contains("brief") || q.contains("news")) {
+            canvasView.openAppById("brief");
+            fetchBriefAsync();
+            return;
+        }
+        if (q.contains("pause") || q.contains("play") || q.contains("music")) {
+            sendMediaCommand("play_pause");
+            speak("Toggled media playback.");
+            return;
+        }
+        if (store.isDesktopLinked()) {
+            bg.execute(() -> {
+                try {
+                    JSONObject b = new JSONObject();
+                    b.put("text", raw);
+                    bridge.post("/api/command", b);
+                    toast("Sent to Desktop PAI.");
+                } catch (Exception e) {
+                    toast("Desktop command failed.");
+                }
+            });
+            return;
+        }
+        toast("Running search: " + raw);
+        canvasView.openAppById("search");
+        runSearchAsync(raw, "general");
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_SPEECH && res == RESULT_OK && data != null) {
+            ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (list != null && !list.isEmpty()) handleNaturalCommand(list.get(0));
+        } else if (req == REQ_PICK_IMAGE && res == RESULT_OK && data != null && data.getData() != null) {
+            try {
+                InputStream is = getContentResolver().openInputStream(data.getData());
+                if (is != null) {
+                    Bitmap bmp = BitmapFactory.decodeStream(is);
+                    is.close();
+                    activeBitmap = bmp;
+                    activeImageCaption = "Phone photo loaded";
+                    canvasView.openAppById("images");
+                    rebuildPanel();
+                }
+            } catch (Exception e) {
+                toast("Could not load photo.");
+            }
+        }
+    }
+
+    private void requestNotifPermIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_PERM_NOTIF);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(req, perms, results);
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            if (req == REQ_PERM_LOC) fetchWeatherWithGps();
+            else if (req == REQ_PERM_ANSWER) rebuildPanel();
+        }
     }
 
     private int readBatteryPct() {
-        IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-        Intent status = registerReceiver(null, filter);
-        if (status == null) return 85;
-        int level = status.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-        int scale = status.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
-        if (level < 0 || scale <= 0) return 85;
-        return Math.max(0, Math.min(100, Math.round(level * 100f / scale)));
+        Intent status = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (status == null) return 0;
+        int lv = status.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int sc = status.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        return (lv < 0 || sc <= 0) ? 0 : Math.round(lv * 100f / sc);
     }
 
     private int readRamPct() {
-        ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-        if (am == null) return 54;
-        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
-        am.getMemoryInfo(info);
-        if (info.totalMem <= 0) return 54;
-        return Math.max(1, Math.min(99, (int) Math.round((1.0 - (double) info.availMem / (double) info.totalMem) * 100.0)));
-    }
-
-    private String readLinkBand() {
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm == null) return "LOCAL";
-            Network net = cm.getActiveNetwork();
-            if (net == null) return "OFFLINE";
-            NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-            if (caps == null) return "OFFLINE";
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "WI-FI";
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "5G/CELL";
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "ETH";
-            return "LINKED";
-        } catch (SecurityException e) {
-            return "LOCAL";
-        }
-    }
-
-    // ── Model structs ────────────────────────────────────────────────────────
-    private static final class AppDef {
-        final String id, code, label, subtitle, orbState, tag;
-        final int accent;
-        AppDef(String id, String code, String label, String subtitle, int accent, String orbState, String tag) {
-            this.id = id;
-            this.code = code;
-            this.label = label;
-            this.subtitle = subtitle;
-            this.accent = accent;
-            this.orbState = orbState;
-            this.tag = tag;
-        }
-    }
-
-    private static final class OrbAction {
-        final String id, labelOpen, labelHome, glyphId;
-        final float angleDeg;
-        final int accent;
-        OrbAction(String id, String labelOpen, String labelHome, float angleDeg, int accent, String glyphId) {
-            this.id = id;
-            this.labelOpen = labelOpen;
-            this.labelHome = labelHome;
-            this.angleDeg = angleDeg;
-            this.accent = accent;
-            this.glyphId = glyphId;
-        }
-    }
-
-    private static final class ControlHit {
-        final String id;
-        final RectF rect;
-        ControlHit(String id, RectF rect) {
-            this.id = id;
-            this.rect = new RectF(rect);
-        }
-    }
-
-    private static final class IconHit {
-        final int idx;
-        final float x, y, r;
-        IconHit(int idx, float x, float y, float r) {
-            this.idx = idx;
-            this.x = x;
-            this.y = y;
-            this.r = r;
-        }
-    }
-
-    private static final class NoteItem {
-        String text, meta;
-        boolean done;
-        NoteItem(String text, String meta, boolean done) {
-            this.text = text;
-            this.meta = meta;
-            this.done = done;
-        }
-    }
-
-    // ── Full native holographic OS view ──────────────────────────────────────
-    private final class HoloOSView extends View {
-        private static final float SW = 390f;
-        private static final float SH = 844f;
-        private static final float ORB_HOLD_SEC = 0.14f;
-        private static final float ORB_OPEN_DRAG_PX = 10f;
-        private static final float ORB_SELECT_MIN_PX = 22f;
-
-        private final int[] THEME_COLORS = {0xFF00D4FF, 0xFF38F5B2, 0xFFFFBD61, 0xFF9E82FF};
-        private final String[] THEME_NAMES = {"CYAN", "EMERALD", "AMBER", "VIOLET"};
-
-        private final AppDef[] APPS = {
-                new AppDef("pulse", "01", "PULSE", "System Telemetry", 0xFF3AF5B2, "MONITOR", "ANDROID SOC"),
-                new AppDef("optics", "02", "OPTICS", "Holo Gallery", 0xFF9E82FF, "RENDER", "MEDIA CORE"),
-                new AppDef("comms", "03", "COMMS", "Calls & Relay", 0xFFFFA45A, "LINKED", "VOICE BRIDGE"),
-                new AppDef("radar", "04", "RADAR", "Spatial & Net", 0xFF00D4FF, "SCANNING", "NETWORK"),
-                new AppDef("vault", "05", "VAULT", "Notes & Tasks", 0xFFFFBD61, "SYNCED", "LOCAL STORE"),
-                new AppDef("voice", "06", "VOICE", "Audio Core", 0xFF5AE8FF, "LISTENING", "STT / TTS"),
-                new AppDef("os", "07", "SHELL", "Android OS", 0xFFFF6E9C, "ACTIVE", "PAI-OS 1.0"),
-        };
-
-        private final OrbAction[] ORB_ACTIONS = {
-                new OrbAction("voice", "VOICE", "VOICE", -90f, 0xFF5AE8FF, "voice"),
-                new OrbAction("pulse", "PULSE", "PULSE", 0f, 0xFF3AF5B2, "pulse"),
-                new OrbAction("home", "HOME", "ORBIT", 90f, 0xFFFFBD61, "home"),
-                new OrbAction("comms", "COMMS", "COMMS", 180f, 0xFFFFA45A, "comms"),
-        };
-
-        private final String[] SLIDE_TITLES = {
-                "BLUEPRINT // GYRO", "TERRAIN // LIDAR", "REACTOR // MATRIX", "ORBIT // VECTORS"
-        };
-        private final String[] SLIDE_META = {
-                "MESH · 3-AXIS RING", "SCAN · TOPOLOGY", "CORE · 6-PHASE", "SYNC · 7 NODES"
-        };
-        private final int[] SLIDE_ACC = {0xFF00D4FF, 0xFF9E82FF, 0xFF3AF5B2, 0xFFFFBD61};
-
-        private final float[] orbPartAz = new float[40];
-        private final float[] orbPartEl = new float[40];
-        private final float[] orbPartR = new float[40];
-        private final float[] orbPartSpd = new float[40];
-        private final float[] orbPartSz = new float[40];
-        private final float[] orbPartBr = new float[40];
-
-        private final float[] moteX = new float[32];
-        private final float[] moteY = new float[32];
-        private final float[] moteSpd = new float[32];
-        private final float[] moteA = new float[32];
-
-        private final ArrayList<NoteItem> notes = new ArrayList<>();
-        private final ArrayList<IconHit> iconHits = new ArrayList<>();
-        private final ArrayList<ControlHit> controlHits = new ArrayList<>();
-        private final RectF closeHit = new RectF();
-        private final RectF windowRect = new RectF();
-        private final RectF homeBarHit = new RectF();
-        private float orbHitX = SW * 0.5f, orbHitY = 398f, orbHitR = 98f;
-
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final PorterDuffXfermode addMode = new PorterDuffXfermode(PorterDuff.Mode.ADD);
-        private final Typeface dispFont = Typeface.create("sans-serif-medium", Typeface.BOLD);
-        private final Typeface sansFont = Typeface.create("sans-serif", Typeface.NORMAL);
-        private final Typeface monoFont = Typeface.MONOSPACE;
-        private final Path tmpPath = new Path();
-        private final RectF tmpRect = new RectF();
-
-        private boolean running = false;
-        private long lastFrameNs = 0L;
-        private long lastTelemetryMs = 0L;
-        private int cachedBat = 86;
-        private int cachedRam = 57;
-        private String cachedLink = "WI-FI";
-
-        private float t = 0f;
-        private float carouselAngle = 0f;
-        private float carouselVel = 0f;
-        private Float carouselTarget = null;
-        private boolean autoOrbit = true;
-        private boolean draggingCarousel = false;
-        private float lastDragX = 0f;
-        private float dragDist = 0f;
-        private long lastDragMs = 0L;
-
-        private int selectedIdx = -1;
-        private int lastAppIdx = 0;
-        private int focusIdx = 0;
-        private float openProgress = 0f;
-        private float openTarget = 0f;
-        private float switchAnim = 1f;
-        private float orbPulse = 0f;
-
-        private boolean orbPressing = false;
-        private float orbPressStartT = 0f;
-        private float orbDragX = 0f, orbDragY = 0f, orbDragDist = 0f;
-        private float orbMenuOpen = 0f, orbMenuTarget = 0f;
-        private int orbMenuHover = -1;
-        private boolean orbShowBead = false;
-        private float orbHintTimer = 0f;
-
-        private int themeIdx = 0;
-        private float glowLevel = 1.0f;
-        private int orbColor = 0xFF00D4FF;
-
-        private int galleryIdx = 0;
-        private boolean voiceBoost = false;
-        private boolean callArmed = false;
-        private String lastHeard = "";
-        private String lastReply = "Tap SPEAK for local voice commands";
-        private float radarPingT = -10f;
-
-        private float vScale = 1f, vOffX = 0f, vOffY = 0f;
-
-        private final Handler handler = new Handler(Looper.getMainLooper());
-
-        HoloOSView(Context ctx) {
-            super(ctx);
-            Random rng = new Random(42L);
-            for (int i = 0; i < orbPartAz.length; i++) {
-                orbPartAz[i] = rng.nextFloat() * (float) (Math.PI * 2.0);
-                orbPartEl[i] = -0.85f + rng.nextFloat() * 1.7f;
-                orbPartR[i] = 0.96f + rng.nextFloat() * 0.50f;
-                orbPartSpd[i] = 0.22f + rng.nextFloat() * 0.50f;
-                orbPartSz[i] = 0.9f + rng.nextFloat() * 1.4f;
-                orbPartBr[i] = 0.35f + rng.nextFloat() * 0.60f;
-            }
-            for (int i = 0; i < moteX.length; i++) {
-                moteX[i] = rng.nextFloat() * SW;
-                moteY[i] = rng.nextFloat() * SH;
-                moteSpd[i] = 4f + rng.nextFloat() * 10f;
-                moteA[i] = 0.16f + rng.nextFloat() * 0.42f;
-            }
-            themeIdx = prefs.getInt("themeIdx", 0) % THEME_COLORS.length;
-            autoOrbit = prefs.getBoolean("autoOrbit", true);
-            glowLevel = prefs.getFloat("glowLevel", 1.0f);
-            orbColor = THEME_COLORS[themeIdx];
-            loadNotes();
-            refreshTelemetry();
-        }
-
-        private void loadNotes() {
-            notes.clear();
-            String raw = prefs.getString("vault_notes", "");
-            if (!raw.isEmpty()) {
-                try {
-                    JSONArray arr = new JSONArray(raw);
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject o = arr.optJSONObject(i);
-                        if (o != null) {
-                            notes.add(new NoteItem(
-                                    o.optString("text", ""),
-                                    o.optString("meta", "LOCAL"),
-                                    o.optBoolean("done", false)));
-                        }
-                    }
-                } catch (JSONException ignored) {
-                }
-            }
-            if (notes.isEmpty()) {
-                notes.add(new NoteItem("Explore 4-button orb drag", "HOLD + DRAG", true));
-                notes.add(new NoteItem("Test voice STT / TTS core", "VOICE APP", false));
-                notes.add(new NoteItem("Check live Android battery", "PULSE APP", false));
-                notes.add(new NoteItem("Prepare AI call request", "COMMS APP", false));
-                saveNotes();
-            }
-        }
-
-        private void saveNotes() {
-            JSONArray arr = new JSONArray();
-            for (int i = 0; i < notes.size(); i++) {
-                NoteItem n = notes.get(i);
-                try {
-                    JSONObject o = new JSONObject();
-                    o.put("text", n.text);
-                    o.put("meta", n.meta);
-                    o.put("done", n.done);
-                    arr.put(o);
-                } catch (JSONException ignored) {
-                }
-            }
-            prefs.edit().putString("vault_notes", arr.toString()).apply();
-        }
-
-        void addNote(String text) {
-            String ts = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date());
-            notes.add(0, new NoteItem(text, ts + " · LOCAL", false));
-            while (notes.size() > 6) {
-                notes.remove(notes.size() - 1);
-            }
-            saveNotes();
-            invalidate();
-        }
-
-        void setVoiceActive(boolean active) {
-            voiceBoost = active;
-            orbPulse = 0.85f;
-            invalidate();
-        }
-
-        void setCallArmed(boolean armed) {
-            callArmed = armed;
-            orbPulse = 0.85f;
-            invalidate();
-        }
-
-        void setLastTranscript(String heard, String reply) {
-            lastHeard = heard;
-            lastReply = reply;
-            orbPulse = 0.9f;
-            invalidate();
-        }
-
-        boolean handleBack() {
-            if (orbMenuTarget > 0.5f) {
-                orbMenuTarget = 0f;
-                orbPressing = false;
-                orbShowBead = false;
-                orbMenuHover = -1;
-                return true;
-            }
-            if (openTarget > 0.5f || openProgress > 0.1f) {
-                closeApp();
-                return true;
-            }
-            return false;
-        }
-
-        void resumeLoop() {
-            running = true;
-            lastFrameNs = System.nanoTime();
-            postInvalidateOnAnimation();
-        }
-
-        void pauseLoop() {
-            running = false;
-        }
-
-        private void refreshTelemetry() {
-            cachedBat = readBatteryPct();
-            cachedRam = readRamPct();
-            cachedLink = readLinkBand();
-            lastTelemetryMs = SystemClock.uptimeMillis();
-        }
-
-        private float clamp(float v, float lo, float hi) {
-            return v < lo ? lo : (v > hi ? hi : v);
-        }
-
-        private float lerp(float a, float b, float f) {
-            return a + (b - a) * f;
-        }
-
-        private float easeOutCubic(float u) {
-            float c = clamp(u, 0f, 1f);
-            float inv = 1f - c;
-            return 1f - inv * inv * inv;
-        }
-
-        private float easeInOutCubic(float u) {
-            float c = clamp(u, 0f, 1f);
-            return c < 0.5f ? 4f * c * c * c : 1f - (float) Math.pow(-2f * c + 2f, 3) / 2f;
-        }
-
-        private float easeOutBack(float u, float s) {
-            float c = clamp(u, 0f, 1f) - 1f;
-            return 1f + c * c * ((s + 1f) * c + s);
-        }
-
-        private int withAlpha(int rgb, float a) {
-            int alpha = Math.round(clamp(a, 0f, 1f) * 255f);
-            return (alpha << 24) | (rgb & 0x00FFFFFF);
-        }
-
-        private int mixColor(int c1, int c2, float f) {
-            float k = clamp(f, 0f, 1f);
-            int r = (int) (Color.red(c1) + (Color.red(c2) - Color.red(c1)) * k);
-            int g = (int) (Color.green(c1) + (Color.green(c2) - Color.green(c1)) * k);
-            int b = (int) (Color.blue(c1) + (Color.blue(c2) - Color.blue(c1)) * k);
-            return Color.rgb(r, g, b);
-        }
-
-        private float snapAngleFor(int idx) {
-            float step = (float) (Math.PI * 2.0 / APPS.length);
-            float desired = -idx * step;
-            float diff = (float) ((desired - carouselAngle + Math.PI) % (Math.PI * 2.0));
-            if (diff < 0) diff += (float) (Math.PI * 2.0);
-            diff -= (float) Math.PI;
-            return carouselAngle + diff;
-        }
-
-        private int focusNearest() {
-            float step = (float) (Math.PI * 2.0 / APPS.length);
-            int best = 0;
-            float bestSin = -2f;
-            for (int i = 0; i < APPS.length; i++) {
-                double ang = Math.PI * 0.5 + i * step + carouselAngle;
-                float s = (float) Math.sin(ang);
-                if (s > bestSin) {
-                    bestSin = s;
-                    best = i;
-                }
-            }
-            return best;
-        }
-
-        private void openApp(int idx) {
-            idx = ((idx % APPS.length) + APPS.length) % APPS.length;
-            if (selectedIdx != idx) {
-                switchAnim = openProgress > 0.3f ? 0f : 1f;
-            }
-            selectedIdx = idx;
-            lastAppIdx = idx;
-            focusIdx = idx;
-            carouselTarget = snapAngleFor(idx);
-            carouselVel = 0f;
-            openTarget = 1f;
-            orbPulse = 0.9f;
-            refreshTelemetry();
-        }
-
-        private void closeApp() {
-            openTarget = 0f;
-            orbPulse = 0.5f;
-        }
-
-        private void stepState(float dt) {
-            dt = clamp(dt, 0f, 0.05f);
-            t += dt;
-            if (SystemClock.uptimeMillis() - lastTelemetryMs > 3000L) {
-                refreshTelemetry();
-            }
-
-            orbPulse = Math.max(0f, orbPulse - dt * 1.9f);
-            orbHintTimer = Math.max(0f, orbHintTimer - dt);
-
-            if (orbPressing && orbMenuTarget < 0.5f && (t - orbPressStartT) >= ORB_HOLD_SEC) {
-                orbMenuTarget = 1f;
-                orbPulse = Math.max(orbPulse, 0.55f);
-            }
-
-            float mRate = orbMenuTarget > orbMenuOpen ? 11.5f : 10.5f;
-            float diffM = orbMenuTarget - orbMenuOpen;
-            orbMenuOpen += diffM * (1f - (float) Math.exp(-mRate * dt));
-            if (Math.abs(diffM) < 0.002f) orbMenuOpen = orbMenuTarget;
-
-            float oRate = openTarget > openProgress ? 4.8f : 6.0f;
-            float diffO = openTarget - openProgress;
-            openProgress += diffO * (1f - (float) Math.exp(-oRate * dt));
-            if (Math.abs(diffO) < 0.002f) {
-                openProgress = openTarget;
-                if (openProgress == 0f && openTarget == 0f) selectedIdx = -1;
-            }
-
-            if (switchAnim < 1f) switchAnim = Math.min(1f, switchAnim + dt * 4.5f);
-
-            if (!draggingCarousel) {
-                if (carouselTarget != null) {
-                    float d = carouselTarget - carouselAngle;
-                    carouselAngle += d * (1f - (float) Math.exp(-9.5f * dt));
-                    if (Math.abs(d) < 0.003f) {
-                        carouselAngle = carouselTarget;
-                        carouselTarget = null;
-                    }
-                } else if (Math.abs(carouselVel) > 0.005f) {
-                    carouselAngle += carouselVel * dt;
-                    carouselVel *= (float) Math.exp(-4.2f * dt);
-                    if (Math.abs(carouselVel) < 0.06f) {
-                        carouselVel = 0f;
-                        carouselTarget = snapAngleFor(focusNearest());
-                    }
-                } else if (autoOrbit && openTarget < 0.5f) {
-                    carouselAngle += 0.24f * dt;
-                }
-            }
-            focusIdx = focusNearest();
-
-            int targetCol;
-            if (orbMenuOpen > 0.25f && orbMenuHover >= 0 && orbMenuHover < ORB_ACTIONS.length) {
-                targetCol = ORB_ACTIONS[orbMenuHover].accent;
-            } else if (openTarget > 0.5f && selectedIdx >= 0) {
-                targetCol = APPS[selectedIdx].accent;
-            } else {
-                targetCol = THEME_COLORS[themeIdx];
-            }
-            float ck = 1f - (float) Math.exp(-6.5f * dt);
-            orbColor = mixColor(orbColor, targetCol, ck);
-        }
-
-        private void updateOrbDrag(float sx, float sy) {
-            float dx = sx - orbHitX;
-            float dy = sy - orbHitY;
-            float dist = (float) Math.hypot(dx, dy);
-            orbDragX = sx;
-            orbDragY = sy;
-            orbDragDist = Math.max(orbDragDist, dist);
-            orbShowBead = true;
-            if (dist >= ORB_OPEN_DRAG_PX) {
-                orbMenuTarget = 1f;
-            }
-            if (dist < ORB_SELECT_MIN_PX) {
-                orbMenuHover = -1;
-            } else if (Math.abs(dx) >= Math.abs(dy)) {
-                orbMenuHover = dx > 0f ? 1 : 3;
-            } else {
-                orbMenuHover = dy > 0f ? 2 : 0;
-            }
-        }
-
-        private void triggerOrbAction(String actionId) {
-            orbPulse = 1f;
-            if ("voice".equals(actionId)) {
-                voiceBoost = true;
-                openApp(findApp("voice"));
-            } else if ("pulse".equals(actionId)) {
-                openApp(findApp("pulse"));
-            } else if ("comms".equals(actionId)) {
-                openApp(findApp("comms"));
-            } else if ("home".equals(actionId)) {
-                if (openTarget > 0.5f || openProgress > 0.2f) {
-                    closeApp();
-                } else {
-                    autoOrbit = !autoOrbit;
-                    prefs.edit().putBoolean("autoOrbit", autoOrbit).apply();
-                }
-            }
-        }
-
-        private int findApp(String id) {
-            for (int i = 0; i < APPS.length; i++) {
-                if (APPS[i].id.equals(id)) return i;
-            }
-            return 0;
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            super.onDraw(c);
-            long nowNs = System.nanoTime();
-            float dt = lastFrameNs == 0L ? 0.016f : (nowNs - lastFrameNs) / 1e9f;
-            lastFrameNs = nowNs;
-            stepState(dt);
-
-            float vw = getWidth(), vh = getHeight();
-            // Fill entire real Android screen seamlessly with obsidian gradient
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(0, 0, 0, vh,
-                    new int[]{0xFF02060E, 0xFF040C18, 0xFF02040A}, null, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, vw, vh, paint);
-            paint.setShader(null);
-
-            vScale = Math.min(vw / SW, vh / SH);
-            vOffX = (vw - SW * vScale) * 0.5f;
-            vOffY = (vh - SH * vScale) * 0.5f;
-
-            c.save();
-            c.translate(vOffX, vOffY);
-            c.scale(vScale, vScale);
-            renderLogical(c);
-            c.restore();
-
-            if (running) {
-                postInvalidateOnAnimation();
-            }
-        }
-
-        private void renderLogical(Canvas c) {
-            iconHits.clear();
-            controlHits.clear();
-            closeHit.setEmpty();
-            windowRect.setEmpty();
-
-            float openP = easeInOutCubic(openProgress);
-            float menuP = easeOutCubic(orbMenuOpen);
-
-            drawScreenBackdrop(c, openP);
-
-            float orbCx = SW * 0.5f;
-            float orbCy = lerp(398f, 146f, openP);
-            float baseOrbR = lerp(88f, 46f, openP);
-            float orbR = lerp(baseOrbR, lerp(106f, 88f, openP), menuP);
-            orbHitX = orbCx;
-            orbHitY = orbCy;
-            orbHitR = baseOrbR + 12f;
-
-            float carCx = SW * 0.5f;
-            float carCy = lerp(414f, 224f, openP);
-            float carRx = lerp(144f, 142f, openP);
-            float carRy = lerp(132f, 24f, openP);
-            float iconBaseR = lerp(24f, 14.5f, openP);
-
-            int n = APPS.length;
-            float step = (float) (Math.PI * 2.0 / n);
-            int[] order = new int[n];
-            float[] depths = new float[n];
-            float[] xs = new float[n];
-            float[] ys = new float[n];
-            for (int i = 0; i < n; i++) {
-                double ang = Math.PI * 0.5 + i * step + carouselAngle;
-                order[i] = i;
-                depths[i] = (float) Math.sin(ang);
-                xs[i] = carCx + (float) Math.cos(ang) * carRx;
-                ys[i] = carCy + depths[i] * carRy;
-            }
-            for (int i = 0; i < n; i++) {
-                for (int j = i + 1; j < n; j++) {
-                    if (depths[order[j]] < depths[order[i]]) {
-                        int tmp = order[i];
-                        order[i] = order[j];
-                        order[j] = tmp;
-                    }
-                }
-            }
-
-            drawCarouselTrack(c, carCx, carCy, carRx, carRy, openP);
-
-            for (int k = 0; k < n; k++) {
-                int i = order[k];
-                if (depths[i] < 0f) drawCarouselIcon(c, i, xs[i], ys[i], depths[i], iconBaseR, openP);
-            }
-
-            if (openProgress > 0.01f) {
-                drawEmergenceTether(c, orbCx, orbCy, baseOrbR, xs[lastAppIdx], ys[lastAppIdx]);
-            }
-
-            if (orbMenuOpen <= 0.04f) {
-                drawReactorOrb(c, orbCx, orbCy, orbR, openP, menuP);
-            }
-
-            for (int k = 0; k < n; k++) {
-                int i = order[k];
-                if (depths[i] >= 0f) drawCarouselIcon(c, i, xs[i], ys[i], depths[i], iconBaseR, openP);
-            }
-
-            float homeA = clamp(1f - openP * 1.45f, 0f, 1f);
-            if (homeA > 0.01f) drawHomeOverlays(c, homeA);
-
-            if (openProgress > 0.01f) {
-                drawEmergingWindow(c, orbCx, orbCy, xs[lastAppIdx], ys[lastAppIdx]);
-            }
-
-            if (orbMenuOpen > 0.04f) {
-                drawReactorOrb(c, orbCx, orbCy, orbR, openP, menuP);
-            }
-
-            if (orbHintTimer > 0.01f && orbMenuOpen < 0.2f) {
-                drawOrbHoldHint(c, orbCx, orbCy + baseOrbR + 22f);
-            }
-
-            drawGestureNav(c, openP);
-        }
-
-        private void drawScreenBackdrop(Canvas c, float openP) {
-            float cx = SW * 0.5f, cy = lerp(398f, 146f, openP);
-            float rad = lerp(250f, 195f, openP);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new RadialGradient(cx, cy, rad,
-                    new int[]{withAlpha(orbColor, 0.23f * glowLevel), withAlpha(orbColor, 0.08f * glowLevel), 0},
-                    new float[]{0f, 0.36f, 1f}, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, SW, SH, paint);
-            paint.setShader(null);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(withAlpha(orbColor, 0.07f));
-            paint.setStrokeWidth(0.75f);
-            c.drawCircle(cx, cy, 122f, paint);
-            c.drawCircle(cx, cy, 178f, paint);
-            c.drawCircle(cx, cy, 242f, paint);
-            paint.setColor(withAlpha(orbColor, 0.045f));
-            c.drawLine(cx, 28f, cx, SH - 42f, paint);
-            c.drawLine(18f, cy, SW - 18f, cy, paint);
-
-            paint.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < moteX.length; i++) {
-                float yy = (moteY[i] - t * moteSpd[i]) % SH;
-                if (yy < 0) yy += SH;
-                float tw = 0.55f + 0.45f * (float) Math.sin(t * 1.8f + moteX[i]);
-                paint.setColor(withAlpha(mixColor(orbColor, 0xFFE8F8FF, 0.5f), moteA[i] * tw * 0.55f));
-                c.drawCircle(moteX[i], yy, 1.1f, paint);
-            }
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(withAlpha(orbColor, 0.26f));
-            paint.setStrokeWidth(1.1f);
-            float bx = 18f, by = 32f, bl = 14f, btm = SH - 44f;
-            c.drawLine(bx, by, bx + bl, by, paint);
-            c.drawLine(bx, by, bx, by + bl, paint);
-            c.drawLine(SW - bx, by, SW - bx - bl, by, paint);
-            c.drawLine(SW - bx, by, SW - bx, by + bl, paint);
-            c.drawLine(bx, btm, bx + bl, btm, paint);
-            c.drawLine(bx, btm, bx, btm - bl, paint);
-            c.drawLine(SW - bx, btm, SW - bx - bl, btm, paint);
-            c.drawLine(SW - bx, btm, SW - bx, btm - bl, paint);
-        }
-
-        private void drawCarouselTrack(Canvas c, float cx, float cy, float rx, float ry, float openP) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(withAlpha(orbColor, lerp(0.28f, 0.32f, openP)));
-            paint.setStrokeWidth(0.95f);
-            paint.setPathEffect(new DashPathEffect(new float[]{4f, 6f}, -t * 10f));
-            tmpRect.set(cx - rx, cy - ry, cx + rx, cy + ry);
-            c.drawOval(tmpRect, paint);
-            paint.setPathEffect(null);
-
-            paint.setColor(withAlpha(orbColor, 0.08f));
-            tmpRect.set(cx - rx * 0.94f, cy - ry * 0.94f, cx + rx * 0.94f, cy + ry * 0.94f);
-            c.drawOval(tmpRect, paint);
-
-            float byTick = cy + ry + lerp(52f, 20f, openP);
-            paint.setColor(withAlpha(mixColor(orbColor, 0xFFFFFFFF, 0.45f), lerp(0.76f, 0.64f, openP)));
-            paint.setStrokeWidth(1.3f);
-            c.drawLine(cx - 28f, byTick, cx - 10f, byTick, paint);
-            c.drawLine(cx + 10f, byTick, cx + 28f, byTick, paint);
-        }
-
-        private void drawCarouselIcon(Canvas c, int idx, float x, float y, float depth, float baseR, float openP) {
-            AppDef app = APPS[idx];
-            float dNorm = (depth + 1f) * 0.5f;
-            boolean isSel = openTarget > 0.5f && idx == selectedIdx;
-            boolean isFoc = (idx == focusIdx && openP < 0.5f) || isSel;
-            float sc = lerp(0.72f, 1.14f, dNorm) * (isFoc ? 1.08f : 1.0f);
-            float r = baseR * sc;
-            float alpha = lerp(0.42f, 0.98f, dNorm);
-            if (openP > 0.5f && !isSel) alpha *= 0.68f;
-            if (isSel) alpha = 1f;
-
-            iconHits.add(new IconHit(idx, x, y, Math.max(r + 10f, 26f)));
-
-            c.save();
-            c.translate(x, y);
-            if (isFoc || dNorm > 0.72f) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setXfermode(addMode);
-                float aa = (isFoc ? 0.36f : 0.12f) * glowLevel;
-                paint.setShader(new RadialGradient(0, 0, r * 2f,
-                        new int[]{withAlpha(app.accent, aa), withAlpha(app.accent, aa * 0.25f), 0},
-                        new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
-                c.drawCircle(0, 0, r * 2f, paint);
-                paint.setShader(null);
-                paint.setXfermode(null);
-            }
-
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new RadialGradient(-r * 0.25f, -r * 0.3f, r * 1.4f,
-                    withAlpha(mixColor(app.accent, 0xFF162A44, 0.74f), 0.92f * alpha),
-                    withAlpha(0xFF050B16, 0.88f * alpha), Shader.TileMode.CLAMP));
-            c.drawCircle(0, 0, r, paint);
-            paint.setShader(null);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(isFoc ? 1.5f : 1.0f);
-            paint.setColor(withAlpha(mixColor(app.accent, 0xFFFFFFFF, isFoc ? 0.38f : 0.1f),
-                    alpha * (isFoc ? 0.95f : 0.62f)));
-            c.drawCircle(0, 0, r, paint);
-
-            if (isFoc) {
-                c.save();
-                c.rotate(t * 48f);
-                paint.setColor(withAlpha(app.accent, 0.9f));
-                paint.setStrokeWidth(1.3f);
-                float rr = r + 4.5f;
-                tmpRect.set(-rr, -rr, rr, rr);
-                c.drawArc(tmpRect, 0, 62, false, paint);
-                c.drawArc(tmpRect, 120, 62, false, paint);
-                c.drawArc(tmpRect, 240, 62, false, paint);
-                c.restore();
-            }
-
-            drawAppGlyph(c, app.id, r * 0.48f,
-                    withAlpha(mixColor(app.accent, 0xFFF0FCFF, isFoc ? 0.48f : 0.28f), alpha));
-
-            if (openP < 0.45f && dNorm > 0.32f) {
-                float la = clamp((dNorm - 0.32f) / 0.55f, 0f, 1f) * (1f - openP * 2.2f) * (isFoc ? 1f : 0.78f);
-                drawText(c, 0f, r + 13f, app.label, isFoc ? 8.6f : 7.6f, monoFont,
-                        withAlpha(mixColor(app.accent, 0xFFEEFAFF, isFoc ? 0.55f : 0.3f), la),
-                        Paint.Align.CENTER, 0.08f);
-            }
-            c.restore();
-        }
-
-        private void drawAppGlyph(Canvas c, String id, float s, int col) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(col);
-            paint.setStrokeWidth(Math.max(1.2f, s * 0.14f));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            tmpPath.reset();
-            if ("pulse".equals(id)) {
-                tmpPath.moveTo(-s * 1.05f, s * 0.05f);
-                tmpPath.lineTo(-s * 0.48f, s * 0.05f);
-                tmpPath.lineTo(-s * 0.22f, -s * 0.78f);
-                tmpPath.lineTo(s * 0.18f, s * 0.72f);
-                tmpPath.lineTo(s * 0.45f, -s * 0.22f);
-                tmpPath.lineTo(s * 0.65f, s * 0.05f);
-                tmpPath.lineTo(s * 1.05f, s * 0.05f);
-                c.drawPath(tmpPath, paint);
-            } else if ("optics".equals(id)) {
-                tmpRect.set(-s * 0.95f, -s * 0.72f, s * 0.95f, s * 0.72f);
-                c.drawRoundRect(tmpRect, s * 0.24f, s * 0.24f, paint);
-                c.drawCircle(-s * 0.35f, -s * 0.22f, s * 0.2f, paint);
-                tmpPath.moveTo(-s * 0.82f, s * 0.52f);
-                tmpPath.lineTo(-s * 0.22f, 0f);
-                tmpPath.lineTo(s * 0.14f, s * 0.34f);
-                tmpPath.lineTo(s * 0.45f, -s * 0.08f);
-                tmpPath.lineTo(s * 0.82f, s * 0.52f);
-                c.drawPath(tmpPath, paint);
-            } else if ("comms".equals(id)) {
-                c.drawCircle(0, 0, s * 0.38f, paint);
-                float[] rs = {0.72f, 1.02f};
-                for (float rr : rs) {
-                    tmpRect.set(-s * rr, -s * rr, s * rr, s * rr);
-                    c.drawArc(tmpRect, -42, 84, false, paint);
-                    c.drawArc(tmpRect, 138, 84, false, paint);
-                }
-            } else if ("radar".equals(id)) {
-                c.drawCircle(0, 0, s * 0.95f, paint);
-                c.drawCircle(0, 0, s * 0.48f, paint);
-                c.drawLine(0, 0, s * 0.68f, -s * 0.68f, paint);
-                paint.setStyle(Paint.Style.FILL);
-                c.drawCircle(s * 0.38f, -s * 0.22f, s * 0.14f, paint);
-            } else if ("vault".equals(id)) {
-                tmpRect.set(-s * 0.72f, -s * 0.9f, s * 0.72f, s * 0.9f);
-                c.drawRoundRect(tmpRect, s * 0.2f, s * 0.2f, paint);
-                c.drawLine(-s * 0.42f, -s * 0.36f, s * 0.42f, -s * 0.36f, paint);
-                c.drawLine(-s * 0.42f, 0f, s * 0.42f, 0f, paint);
-                c.drawLine(-s * 0.42f, s * 0.36f, s * 0.16f, s * 0.36f, paint);
-            } else if ("voice".equals(id)) {
-                float[] hs = {0.35f, 0.72f, 1.0f, 0.65f, 0.4f};
-                for (int k = 0; k < hs.length; k++) {
-                    float xx = (k - 2) * s * 0.42f;
-                    c.drawLine(xx, -s * hs[k] * 0.85f, xx, s * hs[k] * 0.85f, paint);
-                }
-            } else if ("os".equals(id)) {
-                for (int k = 0; k < 6; k++) {
-                    double a = Math.toRadians(k * 60 - 90);
-                    float px = (float) Math.cos(a) * s * 0.95f;
-                    float py = (float) Math.sin(a) * s * 0.95f;
-                    if (k == 0) tmpPath.moveTo(px, py);
-                    else tmpPath.lineTo(px, py);
-                }
-                tmpPath.close();
-                c.drawPath(tmpPath, paint);
-                c.drawCircle(0, 0, s * 0.34f, paint);
-            } else if ("home".equals(id)) {
-                tmpPath.moveTo(-s * 0.92f, s * 0.02f);
-                tmpPath.lineTo(0f, -s * 0.86f);
-                tmpPath.lineTo(s * 0.92f, s * 0.02f);
-                c.drawPath(tmpPath, paint);
-                c.drawLine(-s * 0.64f, -s * 0.04f, -s * 0.64f, s * 0.82f, paint);
-                c.drawLine(s * 0.64f, -s * 0.04f, s * 0.64f, s * 0.82f, paint);
-                c.drawLine(-s * 0.64f, s * 0.82f, s * 0.64f, s * 0.82f, paint);
-            } else if ("orbit".equals(id)) {
-                tmpRect.set(-s * 0.88f, -s * 0.44f, s * 0.88f, s * 0.44f);
-                c.drawOval(tmpRect, paint);
-                paint.setStyle(Paint.Style.FILL);
-                c.drawCircle(0, 0, s * 0.22f, paint);
-                c.drawCircle(s * 0.72f, -s * 0.22f, s * 0.16f, paint);
-            }
-        }
-
-        private void drawReactorOrb(Canvas c, float cx, float cy, float r, float openP, float menuP) {
-            int acc = orbColor;
-            int hot = mixColor(acc, 0xFFFFFFFF, 0.5f);
-            int core = mixColor(acc, 0xFFFFFFFF, 0.88f);
-            int ice = mixColor(0xFFD6ECF8, acc, 0.18f);
-
-            float breath = 1f + 0.024f * (float) Math.sin(t * 2.4f) + 0.07f * orbPulse;
-            float R = r * breath;
-            float phase = (t % 16f) / 16f;
-            float tilt = (float) Math.pow(Math.max(0.0, Math.sin((phase - 0.16) * Math.PI * 2.0)), 2.2)
-                    * (openP > 0.5f ? 0.55f : 0.95f) * (1f - menuP);
-
-            c.save();
-            c.translate(cx, cy);
-
-            // Dark inner core backing so P.A.I. text stays sharp
-            paint.setXfermode(null);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new RadialGradient(0, 0, R * 0.45f,
-                    new int[]{0xD802060E, 0x9802060E, 0x0002060E},
-                    new float[]{0f, 0.72f, 1f}, Shader.TileMode.CLAMP));
-            c.drawCircle(0, 0, R * 0.45f, paint);
-            paint.setShader(null);
-
-            // Controlled additive bloom
-            paint.setXfermode(addMode);
-            float peak = Math.min(0.28f, (0.16f + 0.10f * orbPulse) * glowLevel);
-            paint.setShader(new RadialGradient(0, 0, R * 1.55f,
-                    new int[]{withAlpha(acc, peak * 0.45f), withAlpha(acc, peak), withAlpha(acc, peak * 0.35f), 0},
-                    new float[]{0f, 0.32f, 0.6f, 1f}, Shader.TileMode.CLAMP));
-            c.drawCircle(0, 0, R * 1.55f, paint);
-            paint.setShader(null);
-
-            drawOrbParticles(c, R, false);
-
-            // Main gyroscopic rings (strictly STROKE — never filled!)
-            c.save();
-            c.rotate(-18f * tilt);
-            c.scale(R * (1f - 0.26f * tilt), R);
-            paint.setStyle(Paint.Style.STROKE);
-
-            // Rear parallax dial
-            c.save();
-            c.translate(0.24f * tilt, -0.09f * tilt);
-            paint.setColor(withAlpha(0xFF56869E, 0.55f));
-            paint.setStrokeWidth(0.010f);
-            c.drawCircle(0, 0, 1.09f, paint);
-            for (int i = 0; i < 90; i++) {
-                double a = Math.toRadians(i * 4.0);
-                float ca = (float) Math.cos(a), sa = (float) Math.sin(a);
-                boolean maj = (i % 9 == 0);
-                paint.setColor(withAlpha(maj ? acc : 0xFF96C6DA, maj ? 0.72f : 0.28f));
-                paint.setStrokeWidth(maj ? 0.012f : 0.006f);
-                c.drawLine(ca * 0.94f, sa * 0.94f, ca * (maj ? 1.01f : 0.975f), sa * (maj ? 1.01f : 0.975f), paint);
-            }
-            paint.setColor(withAlpha(acc, 0.85f));
-            paint.setStrokeWidth(0.024f);
-            tmpRect.set(-1.03f, -1.03f, 1.03f, 1.03f);
-            c.drawArc(tmpRect, -t * 36f, 44f, false, paint);
-            c.drawArc(tmpRect, -t * 36f + 180f, 24f, false, paint);
-            c.restore();
-
-            if (tilt > 0.12f) {
-                paint.setColor(withAlpha(acc, 0.35f * tilt));
-                paint.setStrokeWidth(0.014f);
-                c.drawLine(-1.28f, 0.34f, 1.28f, -0.34f, paint);
-            }
-
-            paint.setColor(withAlpha(ice, 0.45f));
-            paint.setStrokeWidth(0.010f);
-            c.drawCircle(0, 0, 0.88f, paint);
-            c.drawCircle(0, 0, 0.82f, paint);
-            c.save();
-            c.rotate(t * 14f);
-            for (int i = 0; i < 72; i++) {
-                double a = Math.toRadians(i * 5.0);
-                float ca = (float) Math.cos(a), sa = (float) Math.sin(a);
-                boolean maj = (i % 6 == 0);
-                paint.setColor(withAlpha(maj ? acc : ice, maj ? 0.85f : 0.32f));
-                paint.setStrokeWidth(maj ? 0.016f : 0.007f);
-                c.drawLine(ca * 0.835f, sa * 0.835f, ca * (maj ? 0.875f : 0.86f), sa * (maj ? 0.875f : 0.86f), paint);
-            }
-            c.restore();
-
-            c.save();
-            c.rotate(-t * 9f);
-            paint.setColor(withAlpha(ice, 0.88f));
-            paint.setStrokeWidth(0.022f);
-            tmpRect.set(-0.74f, -0.74f, 0.74f, 0.74f);
-            c.drawArc(tmpRect, -72, 62, false, paint);
-            c.drawArc(tmpRect, -160, 42, false, paint);
-            c.drawArc(tmpRect, 96, 68, false, paint);
-            c.drawArc(tmpRect, 26, 40, false, paint);
-            paint.setColor(withAlpha(core, 0.78f));
-            paint.setStrokeWidth(0.024f);
-            for (int k = 0; k < 4; k++) {
-                c.save();
-                c.rotate(45f + k * 90f);
-                c.drawLine(0.77f, -0.055f, 0.87f, -0.055f, paint);
-                c.drawLine(0.77f, 0.025f, 0.87f, 0.025f, paint);
-                c.restore();
-            }
-            c.restore();
-
-            c.save();
-            c.rotate(-t * 28f);
-            float[] ws = {0.068f, 0.032f, 0.015f};
-            float[] als = {0.16f, 0.36f, 0.92f};
-            int[] cols = {acc, hot, core};
-            for (int k = 0; k < 3; k++) {
-                paint.setColor(withAlpha(cols[k], als[k] * Math.min(1.15f, glowLevel)));
-                paint.setStrokeWidth(ws[k]);
-                c.drawCircle(0, 0, 0.54f, paint);
-                c.drawCircle(0, 0, 0.46f, paint);
-            }
-
-            // Harmonic energy wave
-            float amp = 0.03f + 0.025f * (voiceBoost ? 1.5f : 1.0f);
-            tmpPath.reset();
-            int segs = 72;
-            for (int i = 0; i <= segs; i++) {
-                double ang = i * Math.PI * 2.0 / segs;
-                float mod = (float) (Math.sin(ang * 6.0 + t * 5.2) * 0.5 + Math.cos(ang * 3.0 - t * 3.4) * 0.5);
-                float rr = 0.625f + mod * amp;
-                float px = (float) Math.cos(ang) * rr;
-                float py = (float) Math.sin(ang) * rr;
-                if (i == 0) tmpPath.moveTo(px, py);
-                else tmpPath.lineTo(px, py);
-            }
-            paint.setColor(withAlpha(acc, 0.62f));
-            paint.setStrokeWidth(0.011f);
-            c.drawPath(tmpPath, paint);
-
-            for (int i = 0; i < 48; i++) {
-                double a = Math.toRadians(i * 7.5);
-                float ca = (float) Math.cos(a), sa = (float) Math.sin(a);
-                boolean maj = (i % 4 == 0);
-                paint.setColor(withAlpha(maj ? hot : ice, maj ? 0.72f : 0.30f));
-                paint.setStrokeWidth(maj ? 0.010f : 0.006f);
-                c.drawLine(ca * 0.56f, sa * 0.56f, ca * (maj ? 0.615f : 0.585f), sa * (maj ? 0.615f : 0.585f), paint);
-            }
-            paint.setColor(withAlpha(acc, 0.85f));
-            paint.setStrokeWidth(0.016f);
-            tmpRect.set(-0.68f, -0.68f, 0.68f, 0.68f);
-            c.drawArc(tmpRect, -95, 95, false, paint);
-            c.drawArc(tmpRect, 138, 82, false, paint);
-            c.drawArc(tmpRect, 40, 58, false, paint);
-            c.restore();
-
-            paint.setColor(withAlpha(ice, 0.52f));
-            paint.setStrokeWidth(0.008f);
-            c.drawCircle(0, 0, 0.35f, paint);
-            c.drawLine(-0.42f, 0, -0.30f, 0, paint);
-            c.drawLine(0.30f, 0, 0.42f, 0, paint);
-            c.drawLine(0, -0.42f, 0, -0.30f, paint);
-            c.drawLine(0, 0.30f, 0, 0.42f, paint);
-            c.restore();
-
-            // Source-over crisp text & 4-button radial drag menu
-            paint.setXfermode(null);
-            float idleTxtA = clamp(1f - menuP * 2.2f, 0f, 1f);
-            if (idleTxtA > 0.02f) {
-                drawText(c, 0f, R * 0.07f, "P.A.I.", Math.max(11f, R * 0.23f), dispFont,
-                        withAlpha(0xFFF0FCFF, 0.96f * idleTxtA), Paint.Align.CENTER, 0.1f);
-                if (R > 52f) {
-                    String sub = (selectedIdx >= 0 && openTarget > 0.5f) ? APPS[selectedIdx].orbState : "CORE 01";
-                    drawText(c, 0f, R * 0.25f, sub, Math.max(7f, R * 0.088f), monoFont,
-                            withAlpha(hot, 0.90f * idleTxtA), Paint.Align.CENTER, 0.14f);
-                }
-            }
-
-            if (menuP > 0.02f) {
-                drawOrbRadialMenu(c, R, menuP, openP);
-            }
-
-            paint.setXfermode(addMode);
-            drawOrbParticles(c, R, true);
-            paint.setXfermode(null);
-            c.restore();
-        }
-
-        private void drawOrbParticles(Canvas c, float R, boolean front) {
-            int acc = orbColor;
-            int hot = mixColor(acc, 0xFFFFFFFF, 0.55f);
-            paint.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < orbPartAz.length; i++) {
-                double ang = orbPartAz[i] + t * orbPartSpd[i];
-                double el = orbPartEl[i];
-                float z = (float) (Math.sin(ang) * Math.cos(el));
-                if ((z >= 0f) != front) continue;
-                float x = (float) (Math.cos(ang) * Math.cos(el)) * orbPartR[i] * R;
-                float y = (float) Math.sin(el) * orbPartR[i] * R * 0.72f
-                        + (float) Math.sin(ang * 2.0 + t) * R * 0.04f;
-                float persp = 0.7f + 0.3f * ((z + 1f) * 0.5f);
-                paint.setColor(withAlpha(orbPartBr[i] > 0.72f ? hot : acc, orbPartBr[i] * persp * 0.65f * glowLevel));
-                c.drawCircle(x, y, orbPartSz[i] * persp * (R / 86f), paint);
-            }
-        }
-
-        private void drawOrbRadialMenu(Canvas c, float R, float menuP, float openP) {
-            float alpha = clamp(menuP, 0f, 1f);
-            boolean winOpen = openP > 0.5f || openTarget > 0.5f;
-
-            // Dark frosted chamber inside the orb
-            float chamberR = R * 0.93f * lerp(0.55f, 1f, menuP);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new RadialGradient(0, 0, chamberR,
-                    new int[]{withAlpha(0xFF030912, 0.91f * alpha),
-                            withAlpha(0xFF050E1C, 0.85f * alpha),
-                            withAlpha(0xFF050E1C, 0.69f * alpha)},
-                    new float[]{0f, 0.84f, 1f}, Shader.TileMode.CLAMP));
-            c.drawCircle(0, 0, chamberR, paint);
-            paint.setShader(null);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(withAlpha(mixColor(orbColor, 0xFFFFFFFF, 0.25f), 0.65f * alpha));
-            paint.setStrokeWidth(1.2f);
-            c.drawCircle(0, 0, chamberR, paint);
-
-            float rIn = R * 0.34f * lerp(0.45f, 1f, menuP);
-            float rOutBase = R * 0.89f * lerp(0.45f, 1f, menuP);
-            float span = 78f * lerp(0.6f, 1f, menuP);
-            float half = span * 0.5f;
-
-            for (int i = 0; i < ORB_ACTIONS.length; i++) {
-                OrbAction act = ORB_ACTIONS[i];
-                boolean hov = (i == orbMenuHover);
-                float rOut = rOutBase + (hov ? R * 0.045f : 0f);
-                float start = act.angleDeg - half;
-
-                tmpPath.reset();
-                tmpRect.set(-rOut, -rOut, rOut, rOut);
-                tmpPath.arcTo(tmpRect, start, span, true);
-                tmpRect.set(-rIn, -rIn, rIn, rIn);
-                tmpPath.arcTo(tmpRect, start + span, -span, false);
-                tmpPath.close();
-
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(hov ? withAlpha(act.accent, 0.42f * alpha)
-                        : withAlpha(mixColor(act.accent, 0xFF0E1C2E, 0.72f), 0.56f * alpha));
-                c.drawPath(tmpPath, paint);
-
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(hov ? 1.9f : 0.95f);
-                paint.setColor(hov ? withAlpha(mixColor(act.accent, 0xFFFFFFFF, 0.55f), 0.98f * alpha)
-                        : withAlpha(act.accent, 0.44f * alpha));
-                c.drawPath(tmpPath, paint);
-
-                if (hov) {
-                    paint.setStrokeWidth(2.8f);
-                    paint.setStrokeCap(Paint.Cap.ROUND);
-                    paint.setColor(withAlpha(mixColor(act.accent, 0xFFFFFFFF, 0.65f), 0.95f * alpha));
-                    float gr = rOut + 4f;
-                    tmpRect.set(-gr, -gr, gr, gr);
-                    c.drawArc(tmpRect, start + 5f, span - 10f, false, paint);
-                }
-
-                float midR = (rIn + rOut) * 0.52f;
-                double rad = Math.toRadians(act.angleDeg);
-                float bx = (float) Math.cos(rad) * midR;
-                float by = (float) Math.sin(rad) * midR;
-                String gId = ("home".equals(act.id) && !winOpen) ? "orbit" : act.glyphId;
-                String lbl = winOpen ? act.labelOpen : act.labelHome;
-
-                c.save();
-                c.translate(bx, by - R * 0.052f);
-                drawAppGlyph(c, gId, Math.max(6.2f, R * 0.088f),
-                        withAlpha(mixColor(act.accent, 0xFFFAFDFF, hov ? 0.78f : 0.36f), alpha));
-                c.restore();
-
-                drawText(c, bx, by + R * 0.115f, lbl, Math.max(6.8f, R * 0.076f), monoFont,
-                        withAlpha(hov ? 0xFFF6FCFF : mixColor(act.accent, 0xFFE8F6FF, 0.55f), alpha),
-                        Paint.Align.CENTER, 0.08f);
-            }
-
-            // Outer-rim laser drag bead (never blocks glyph/text!)
-            if (orbShowBead && menuP > 0.3f) {
-                float dx = orbDragX - orbHitX;
-                float dy = orbDragY - orbHitY;
-                float dist = (float) Math.hypot(dx, dy);
-                if (dist > 2f) {
-                    float ux = dx / dist, uy = dy / dist;
-                    float beadR = orbMenuHover < 0 ? Math.min(dist, rOutBase * 0.99f) : (rOutBase + R * 0.045f);
-                    float px = ux * beadR, py = uy * beadR;
-                    int bCol = orbMenuHover >= 0 ? ORB_ACTIONS[orbMenuHover].accent : orbColor;
-
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(1.2f);
-                    paint.setColor(withAlpha(bCol, 0.44f * alpha));
-                    paint.setPathEffect(new DashPathEffect(new float[]{2f, 4f}, 0));
-                    float sr = Math.min(beadR, rIn * 0.94f);
-                    c.drawLine(ux * sr, uy * sr, px, py, paint);
-                    paint.setPathEffect(null);
-
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(withAlpha(bCol, 0.32f * alpha));
-                    c.drawCircle(px, py, 5.6f, paint);
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(1.5f);
-                    paint.setColor(withAlpha(mixColor(bCol, 0xFFFFFFFF, 0.65f), 0.98f * alpha));
-                    c.drawCircle(px, py, 5.6f, paint);
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(withAlpha(0xFFF8FDFF, 0.96f * alpha));
-                    c.drawCircle(px, py, 2.3f, paint);
-                }
-            }
-
-            // Center neutral cancel hub
-            float hubR = rIn * 0.88f;
-            int hCol = orbMenuHover >= 0 ? ORB_ACTIONS[orbMenuHover].accent : orbColor;
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(0xFF040C18, 0.94f * alpha));
-            c.drawCircle(0, 0, hubR, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.3f);
-            paint.setColor(withAlpha(hCol, 0.82f * alpha));
-            c.drawCircle(0, 0, hubR, paint);
-
-            String mainTxt = orbMenuHover >= 0
-                    ? (winOpen ? ORB_ACTIONS[orbMenuHover].labelOpen : ORB_ACTIONS[orbMenuHover].labelHome)
-                    : "DRAG";
-            String subTxt = orbMenuHover >= 0 ? "RELEASE" : "4-WAY";
-            drawText(c, 0f, R * 0.02f, mainTxt, Math.max(8.5f, R * 0.112f), dispFont,
-                    withAlpha(0xFFF4FCFF, alpha), Paint.Align.CENTER, 0.08f);
-            drawText(c, 0f, R * 0.135f, subTxt, Math.max(6f, R * 0.062f), monoFont,
-                    withAlpha(hCol, 0.9f * alpha), Paint.Align.CENTER, 0.1f);
-        }
-
-        private void drawOrbHoldHint(Canvas c, float cx, float cy) {
-            float a = clamp(orbHintTimer / 0.55f, 0f, 1f);
-            tmpRect.set(cx - 108f, cy - 13f, cx + 108f, cy + 13f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(0xFF06101E, 0.9f * a));
-            c.drawRoundRect(tmpRect, 13f, 13f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(withAlpha(orbColor, 0.72f * a));
-            c.drawRoundRect(tmpRect, 13f, 13f, paint);
-            drawText(c, cx, cy + 3.2f, "HOLD & DRAG ORB · 4 BUTTONS", 8.2f, monoFont,
-                    withAlpha(0xFFEBF9FF, 0.95f * a), Paint.Align.CENTER, 0.08f);
-        }
-
-        private void drawHomeOverlays(Canvas c, float alpha) {
-            int hot = mixColor(orbColor, 0xFFFFFFFF, 0.45f);
-            drawText(c, SW * 0.5f, 80f, "P.A.I. OS", 18f, dispFont,
-                    withAlpha(0xFFEBF8FF, 0.94f * alpha), Paint.Align.CENTER, 0.22f);
-            drawText(c, SW * 0.5f, 99f, "ANDROID EDITION · v1.0", 9.2f, monoFont,
-                    withAlpha(hot, 0.78f * alpha), Paint.Align.CENTER, 0.18f);
-
-            tmpRect.set(SW * 0.5f - 66f, 118f, SW * 0.5f + 66f, 140f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(0xFF081424, 0.62f * alpha));
-            c.drawRoundRect(tmpRect, 11f, 11f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(0.8f);
-            paint.setColor(withAlpha(orbColor, 0.42f * alpha));
-            c.drawRoundRect(tmpRect, 11f, 11f, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(orbColor, (0.65f + 0.35f * (float) Math.sin(t * 4f)) * alpha));
-            c.drawCircle(tmpRect.left + 14f, tmpRect.centerY(), 3f, paint);
-            drawText(c, tmpRect.centerX() + 6f, tmpRect.centerY() + 3f,
-                    autoOrbit ? "ORBIT ACTIVE" : "ORBIT PAUSED", 8.5f, monoFont,
-                    withAlpha(0xFFE1F4FF, 0.88f * alpha), Paint.Align.CENTER, 0.12f);
-
-            AppDef foc = APPS[focusIdx];
-            tmpRect.set(32f, 622f, SW - 32f, 710f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(0xFF07101E, 0.68f * alpha));
-            c.drawRoundRect(tmpRect, 18f, 18f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(withAlpha(foc.accent, 0.48f * alpha));
-            c.drawRoundRect(tmpRect, 18f, 18f, paint);
-            paint.setStrokeWidth(1.5f);
-            paint.setColor(withAlpha(foc.accent, 0.92f * alpha));
-            c.drawLine(tmpRect.left + 18f, tmpRect.top, tmpRect.left + 48f, tmpRect.top, paint);
-            c.drawLine(tmpRect.right - 48f, tmpRect.bottom, tmpRect.right - 18f, tmpRect.bottom, paint);
-
-            drawText(c, SW * 0.5f, tmpRect.top + 24f, "SLOT " + foc.code + " // " + foc.tag,
-                    8.8f, monoFont, withAlpha(foc.accent, 0.92f * alpha), Paint.Align.CENTER, 0.16f);
-            drawText(c, SW * 0.5f, tmpRect.top + 49f, foc.label,
-                    19f, dispFont, withAlpha(0xFFF2FBFF, 0.96f * alpha), Paint.Align.CENTER, 0.16f);
-            drawText(c, SW * 0.5f, tmpRect.top + 69f, foc.subtitle + " · Tap icon to launch",
-                    11f, sansFont, withAlpha(0xFFA6C4DE, 0.82f * alpha), Paint.Align.CENTER, 0.02f);
-
-            drawText(c, SW * 0.5f, 744f, "HOLD & DRAG ORB · SWIPE CAROUSEL",
-                    8.1f, monoFont, withAlpha(0xFF8EB4D2, 0.64f * alpha), Paint.Align.CENTER, 0.1f);
-
-            float dotY = 768f;
-            paint.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < APPS.length; i++) {
-                float dx = SW * 0.5f + (i - (APPS.length - 1) * 0.5f) * 14f;
-                boolean act = i == focusIdx;
-                paint.setColor(withAlpha(act ? APPS[i].accent : 0xFF8CB2CE, (act ? 0.95f : 0.30f) * alpha));
-                if (act) {
-                    tmpRect.set(dx - 8f, dotY - 2.2f, dx + 8f, dotY + 2.2f);
-                    c.drawRoundRect(tmpRect, 2.2f, 2.2f, paint);
-                } else {
-                    c.drawCircle(dx, dotY, 2.2f, paint);
-                }
-            }
-        }
-
-        private void drawEmergenceTether(Canvas c, float orbCx, float orbCy, float orbR, float ix, float iy) {
-            int acc = APPS[lastAppIdx].accent;
-            float tp = easeOutCubic(openProgress);
-            float topY = lerp(orbCy + orbR + 18f, 294f, tp);
-
-            paint.setXfermode(addMode);
-            tmpPath.reset();
-            tmpPath.moveTo(orbCx - 26f, orbCy + orbR * 0.65f);
-            tmpPath.lineTo(orbCx + 26f, orbCy + orbR * 0.65f);
-            tmpPath.lineTo(SW - 32f, topY + 20f);
-            tmpPath.lineTo(32f, topY + 20f);
-            tmpPath.close();
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(0, orbCy + orbR * 0.6f, 0, topY + 20f,
-                    withAlpha(acc, 0.22f * tp * glowLevel), withAlpha(acc, 0.015f * tp), Shader.TileMode.CLAMP));
-            c.drawPath(tmpPath, paint);
-            paint.setShader(null);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(0.95f);
-            paint.setColor(withAlpha(acc, 0.42f * tp));
-            paint.setPathEffect(new DashPathEffect(new float[]{2f, 4f}, 0));
-            c.drawLine(ix, iy + 14f, 44f, topY, paint);
-            c.drawLine(ix, iy + 14f, SW - 44f, topY, paint);
-            paint.setPathEffect(null);
-            paint.setXfermode(null);
-        }
-
-        private void drawEmergingWindow(Canvas c, float orbCx, float orbCy, float ix, float iy) {
-            AppDef app = APPS[lastAppIdx];
-            int acc = app.accent;
-            float alpha = easeOutCubic(Math.min(1f, openProgress * 1.25f));
-            float scale = lerp(0.28f, 1f, easeOutBack(openProgress, 0.95f));
-            RectF tgt = new RectF(20f, 294f, SW - 20f, 770f);
-            windowRect.set(tgt);
-
-            float ax = lerp(ix, tgt.centerX(), easeOutCubic(openProgress));
-            float ay = lerp(iy + 24f, tgt.centerY(), easeOutCubic(openProgress));
-
-            c.save();
-            c.translate(ax, ay);
-            c.scale(scale, scale);
-            c.translate(-tgt.centerX(), -tgt.centerY());
-            c.saveLayerAlpha(tgt.left - 16f, tgt.top - 16f, tgt.right + 16f, tgt.bottom + 16f,
-                    Math.round(alpha * 255f));
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(9f);
-            paint.setColor(withAlpha(acc, 0.08f * glowLevel));
-            c.drawRoundRect(tgt, 26f, 26f, paint);
-            paint.setStrokeWidth(4f);
-            paint.setColor(withAlpha(acc, 0.16f * glowLevel));
-            c.drawRoundRect(tgt, 26f, 26f, paint);
-
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(tgt.left, tgt.top, tgt.right, tgt.bottom,
-                    new int[]{0xD40B182C, 0xC6060F1E, 0xDA081222}, null, Shader.TileMode.CLAMP));
-            c.drawRoundRect(tgt, 26f, 26f, paint);
-            paint.setShader(null);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.3f);
-            paint.setShader(new LinearGradient(tgt.left, tgt.top, tgt.right, tgt.bottom,
-                    new int[]{withAlpha(mixColor(acc, 0xFFFFFFFF, 0.45f), 0.85f),
-                            withAlpha(acc, 0.28f), withAlpha(acc, 0.72f)}, null, Shader.TileMode.CLAMP));
-            c.drawRoundRect(tgt, 26f, 26f, paint);
-            paint.setShader(null);
-
-            // Clipped interior
-            c.save();
-            tmpPath.reset();
-            tmpPath.addRoundRect(tgt, 26f, 26f, Path.Direction.CW);
-            c.clipPath(tmpPath);
-
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(tgt.left, tgt.top, tgt.centerX(), tgt.top + 140f,
-                    0x14FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
-            c.drawRect(tgt.left, tgt.top, tgt.right, tgt.top + 150f, paint);
-            paint.setShader(null);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(0.6f);
-            paint.setColor(withAlpha(acc, 0.045f));
-            for (float gx = tgt.left + 28f; gx < tgt.right; gx += 28f) {
-                c.drawLine(gx, tgt.top + 62f, gx, tgt.bottom, paint);
-            }
-            for (float gy = tgt.top + 90f; gy < tgt.bottom; gy += 28f) {
-                c.drawLine(tgt.left, gy, tgt.right, gy, paint);
-            }
-
-            float hdrY = tgt.top + 34f;
-            c.save();
-            c.translate(tgt.left + 32f, hdrY);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(acc, 0.16f));
-            c.drawCircle(0, 0, 15f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(withAlpha(acc, 0.68f));
-            c.drawCircle(0, 0, 15f, paint);
-            drawAppGlyph(c, app.id, 7.6f, mixColor(acc, 0xFFFFFFFF, 0.55f));
-            c.restore();
-
-            drawText(c, tgt.left + 58f, hdrY - 1f, app.label, 15.5f, dispFont, 0xFFF0FAFF, Paint.Align.LEFT, 0.14f);
-            drawText(c, tgt.left + 58f, hdrY + 13f, app.subtitle.toUpperCase(Locale.ROOT) + " · " + app.orbState,
-                    8.4f, monoFont, withAlpha(acc, 0.85f), Paint.Align.LEFT, 0.1f);
-
-            closeHit.set(tgt.right - 46f, hdrY - 15f, tgt.right - 16f, hdrY + 15f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xB8122238);
-            c.drawOval(closeHit, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(withAlpha(acc, 0.45f));
-            c.drawOval(closeHit, paint);
-            paint.setStrokeWidth(1.5f);
-            paint.setColor(0xE6E6F6FF);
-            c.drawLine(closeHit.centerX() - 4.8f, closeHit.centerY() - 4.8f,
-                    closeHit.centerX() + 4.8f, closeHit.centerY() + 4.8f, paint);
-            c.drawLine(closeHit.centerX() + 4.8f, closeHit.centerY() - 4.8f,
-                    closeHit.centerX() - 4.8f, closeHit.centerY() + 4.8f, paint);
-
-            paint.setShader(new LinearGradient(tgt.left + 18f, 0, tgt.right - 18f, 0,
-                    new int[]{withAlpha(acc, 0.05f), withAlpha(acc, 0.58f), withAlpha(acc, 0.05f)},
-                    null, Shader.TileMode.CLAMP));
-            paint.setStrokeWidth(1f);
-            c.drawLine(tgt.left + 18f, tgt.top + 62f, tgt.right - 18f, tgt.top + 62f, paint);
-            paint.setShader(null);
-
-            RectF body = new RectF(tgt.left + 20f, tgt.top + 74f, tgt.right - 20f, tgt.bottom - 20f);
-            c.saveLayerAlpha(body, Math.round(easeOutCubic(switchAnim) * 255f));
-            drawAppContent(c, app, body);
-            c.restore();
-            c.restore();
-
-            // Glowing flush corner arcs
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.9f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(withAlpha(mixColor(acc, 0xFFFFFFFF, 0.42f), 0.94f));
-            float d = 52f;
-            tmpRect.set(tgt.left, tgt.top, tgt.left + d, tgt.top + d);
-            c.drawArc(tmpRect, 180, 90, false, paint);
-            tmpRect.set(tgt.right - d, tgt.top, tgt.right, tgt.top + d);
-            c.drawArc(tmpRect, 270, 90, false, paint);
-            tmpRect.set(tgt.left, tgt.bottom - d, tgt.left + d, tgt.bottom);
-            c.drawArc(tmpRect, 90, 90, false, paint);
-            tmpRect.set(tgt.right - d, tgt.bottom - d, tgt.right, tgt.bottom);
-            c.drawArc(tmpRect, 0, 90, false, paint);
-
-            c.restore();
-            c.restore();
-        }
-
-        private void drawAppContent(Canvas c, AppDef app, RectF b) {
-            if ("pulse".equals(app.id)) viewPulse(c, app.accent, b);
-            else if ("optics".equals(app.id)) viewOptics(c, app.accent, b);
-            else if ("comms".equals(app.id)) viewComms(c, app.accent, b);
-            else if ("radar".equals(app.id)) viewRadar(c, app.accent, b);
-            else if ("vault".equals(app.id)) viewVault(c, app.accent, b);
-            else if ("voice".equals(app.id)) viewVoice(c, app.accent, b);
-            else if ("os".equals(app.id)) viewOs(c, app.accent, b);
-        }
-
-        private void miniCard(Canvas c, RectF r, int acc, float fillA) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(0xFF0A182A, fillA));
-            c.drawRoundRect(r, 14f, 14f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(0.9f);
-            paint.setColor(withAlpha(acc, 0.26f));
-            c.drawRoundRect(r, 14f, 14f, paint);
-        }
-
-        private void pillButton(Canvas c, RectF r, String text, int acc, boolean active) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(acc, active ? 0.26f : 0.10f));
-            c.drawRoundRect(r, r.height() * 0.5f, r.height() * 0.5f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(active ? 1.2f : 0.9f);
-            paint.setColor(withAlpha(acc, active ? 0.88f : 0.44f));
-            c.drawRoundRect(r, r.height() * 0.5f, r.height() * 0.5f, paint);
-            drawText(c, r.centerX(), r.centerY() + 3.2f, text, 9.2f, monoFont,
-                    active ? 0xFFF2FCFF : mixColor(acc, 0xFFE6F8FF, 0.6f), Paint.Align.CENTER, 0.1f);
-        }
-
-        private void ringGauge(Canvas c, float cx, float cy, float r, float pct, String lbl, String val, int acc) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(5f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(withAlpha(acc, 0.16f));
-            c.drawCircle(cx, cy, r, paint);
-            paint.setColor(withAlpha(mixColor(acc, 0xFFFFFFFF, 0.22f), 0.94f));
-            tmpRect.set(cx - r, cy - r, cx + r, cy + r);
-            c.drawArc(tmpRect, -90f, pct * 360f, false, paint);
-            drawText(c, cx, cy + 3f, val, 15f, dispFont, 0xFFF0FBFF, Paint.Align.CENTER, 0f);
-            drawText(c, cx, cy + 16f, lbl, 7.8f, monoFont, withAlpha(acc, 0.85f), Paint.Align.CENTER, 0.12f);
-        }
-
-        private void viewPulse(Canvas c, int acc, RectF b) {
-            float cpu = 0.34f + 0.18f * (float) Math.sin(t * 1.3f) + 0.08f * (float) Math.sin(t * 3.7f);
-            float gw = b.width() / 3f, gy = b.top + 50f;
-            ringGauge(c, b.left + gw * 0.5f, gy, 36f, cpu, "CPU", Math.round(cpu * 100f) + "%", acc);
-            ringGauge(c, b.left + gw * 1.5f, gy, 36f, cachedRam / 100f, "RAM", cachedRam + "%", 0xFF00D4FF);
-            ringGauge(c, b.left + gw * 2.5f, gy, 36f, cachedBat / 100f, "CELL", cachedBat + "%", 0xFFFFBD61);
-
-            RectF chart = new RectF(b.left, b.top + 108f, b.right, b.top + 250f);
-            miniCard(c, chart, acc, 0.42f);
-            drawText(c, chart.left + 14f, chart.top + 20f, "NEURAL LOAD // 60 HZ", 8.6f, monoFont,
-                    withAlpha(acc, 0.9f), Paint.Align.LEFT, 0.1f);
-            drawText(c, chart.right - 14f, chart.top + 20f, cachedLink, 8.6f, monoFont,
-                    0xFFE8F8FF, Paint.Align.RIGHT, 0.1f);
-
-            RectF plot = new RectF(chart.left + 14f, chart.top + 34f, chart.right - 14f, chart.bottom - 16f);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(0.7f);
-            paint.setColor(withAlpha(acc, 0.14f));
-            for (int k = 0; k < 3; k++) {
-                float yy = plot.top + plot.height() * k / 2f;
-                c.drawLine(plot.left, yy, plot.right, yy, paint);
-            }
-
-            Path line = new Path();
-            Path fill = new Path();
-            int n = 48;
-            float lastX = plot.left, lastY = plot.centerY();
-            for (int i = 0; i < n; i++) {
-                float u = i / (float) (n - 1);
-                float val = clamp(0.50f + 0.22f * (float) Math.sin(u * 8.5f - t * 2.6f)
-                        + 0.11f * (float) Math.cos(u * 17f - t * 4.1f), 0.08f, 0.94f);
-                float px = plot.left + u * plot.width();
-                float py = plot.bottom - val * plot.height();
-                if (i == 0) {
-                    line.moveTo(px, py);
-                    fill.moveTo(px, plot.bottom);
-                    fill.lineTo(px, py);
-                } else {
-                    line.lineTo(px, py);
-                    fill.lineTo(px, py);
-                }
-                lastX = px;
-                lastY = py;
-            }
-            fill.lineTo(lastX, plot.bottom);
-            fill.close();
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(0, plot.top, 0, plot.bottom,
-                    withAlpha(acc, 0.34f), withAlpha(acc, 0f), Shader.TileMode.CLAMP));
-            c.drawPath(fill, paint);
-            paint.setShader(null);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.8f);
-            paint.setColor(mixColor(acc, 0xFFFFFFFF, 0.28f));
-            c.drawPath(line, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xFFF0FFFA);
-            c.drawCircle(lastX, lastY, 3.6f, paint);
-
-            String[] ks = {"DEVICE", "CORES", "ANDROID"};
-            String[] vs = {Build.MODEL, Runtime.getRuntime().availableProcessors() + " CPU · LIVE", "API " + Build.VERSION.SDK_INT};
-            int[] cs = {acc, 0xFF00D4FF, 0xFF9E82FF};
-            float y = chart.bottom + 14f;
-            for (int i = 0; i < 3; i++) {
-                RectF row = new RectF(b.left, y, b.right, y + 34f);
-                miniCard(c, row, cs[i], 0.34f);
-                drawText(c, row.left + 14f, row.centerY() + 3.2f, ks[i], 8.6f, monoFont,
-                        withAlpha(cs[i], 0.92f), Paint.Align.LEFT, 0.1f);
-                drawText(c, row.right - 14f, row.centerY() + 3.2f, vs[i], 10.6f, sansFont,
-                        0xFFE8F6FF, Paint.Align.RIGHT, 0f);
-                y += 42f;
-            }
-        }
-
-        private void viewOptics(Canvas c, int acc, RectF b) {
-            int idx = ((galleryIdx % SLIDE_TITLES.length) + SLIDE_TITLES.length) % SLIDE_TITLES.length;
-            int sAcc = SLIDE_ACC[idx];
-            RectF frame = new RectF(b.left, b.top + 2f, b.right, b.top + 244f);
-            miniCard(c, frame, sAcc, 0.5f);
-            RectF inner = new RectF(frame.left + 8f, frame.top + 8f, frame.right - 8f, frame.bottom - 8f);
-            c.save();
-            tmpPath.reset();
-            tmpPath.addRoundRect(inner, 10f, 10f, Path.Direction.CW);
-            c.clipPath(tmpPath);
-            drawProceduralSlide(c, inner, idx, t, sAcc);
-            float scanY = inner.top + ((t * 44f) % inner.height());
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(0, scanY - 16f, 0, scanY + 2f, 0, withAlpha(sAcc, 0.24f), Shader.TileMode.CLAMP));
-            c.drawRect(inner.left, scanY - 16f, inner.right, scanY + 2f, paint);
-            paint.setShader(null);
-            drawText(c, inner.left + 12f, inner.bottom - 24f, SLIDE_TITLES[idx], 12.2f, dispFont,
-                    0xFFF2FAFF, Paint.Align.LEFT, 0.1f);
-            drawText(c, inner.left + 12f, inner.bottom - 10f, SLIDE_META[idx], 8.2f, monoFont,
-                    withAlpha(sAcc, 0.92f), Paint.Align.LEFT, 0.1f);
-            c.restore();
-
-            float stripY = frame.bottom + 16f, gap = 8f;
-            float tw = (b.width() - gap * (SLIDE_TITLES.length - 1)) / SLIDE_TITLES.length;
-            for (int i = 0; i < SLIDE_TITLES.length; i++) {
-                RectF tr = new RectF(b.left + i * (tw + gap), stripY, b.left + i * (tw + gap) + tw, stripY + 44f);
-                c.save();
-                tmpPath.reset();
-                tmpPath.addRoundRect(tr, 8f, 8f, Path.Direction.CW);
-                c.clipPath(tmpPath);
-                drawProceduralSlide(c, tr, i, t * 0.5f, SLIDE_ACC[i]);
-                if (i != idx) {
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(0x84030810);
-                    c.drawRect(tr, paint);
-                }
-                c.restore();
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(i == idx ? 1.5f : 0.8f);
-                paint.setColor(withAlpha(i == idx ? SLIDE_ACC[i] : 0xFF8CAFC8, i == idx ? 0.96f : 0.35f));
-                c.drawRoundRect(tr, 8f, 8f, paint);
-                controlHits.add(new ControlHit("gallery:" + i, tr));
-            }
-
-            float ctrlY = stripY + 58f;
-            RectF prev = new RectF(b.left, ctrlY, b.left + 88f, ctrlY + 34f);
-            RectF next = new RectF(b.right - 88f, ctrlY, b.right, ctrlY + 34f);
-            pillButton(c, prev, "◀ PREV", acc, false);
-            pillButton(c, next, "NEXT ▶", acc, false);
-            controlHits.add(new ControlHit("gallery_prev", prev));
-            controlHits.add(new ControlHit("gallery_next", next));
-            drawText(c, b.centerX(), ctrlY + 21f, "0" + (idx + 1) + " / 0" + SLIDE_TITLES.length,
-                    11f, monoFont, 0xFFE8F6FF, Paint.Align.CENTER, 0.14f);
-        }
-
-        private void drawProceduralSlide(Canvas c, RectF r, int kind, float tt, int acc) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
-                    0xFF050C1A, 0xFF0C1226, Shader.TileMode.CLAMP));
-            c.drawRect(r, paint);
-            paint.setShader(null);
-            float cx = r.centerX(), cy = r.centerY();
-            paint.setStyle(Paint.Style.STROKE);
-            if (kind == 0) {
-                float rad = Math.min(r.width(), r.height()) * 0.36f;
-                for (int k = 0; k < 3; k++) {
-                    c.save();
-                    c.translate(cx, cy);
-                    c.rotate(k * 58f + tt * (22f + k * 9f));
-                    paint.setColor(withAlpha(mixColor(acc, 0xFFFFFFFF, k * 0.15f), 0.78f));
-                    paint.setStrokeWidth(1.4f);
-                    float ry = rad * (0.36f + 0.18f * (float) Math.sin(tt + k));
-                    tmpRect.set(-rad, -ry, rad, ry);
-                    c.drawOval(tmpRect, paint);
-                    c.restore();
-                }
-            } else if (kind == 1) {
-                int rows = 8, cols = 14;
-                for (int rr = 0; rr < rows; rr++) {
-                    tmpPath.reset();
-                    for (int cc = 0; cc < cols; cc++) {
-                        float u = cc / (float) (cols - 1), v = rr / (float) (rows - 1);
-                        float elev = (float) (Math.sin(u * 6f + tt * 1.4f) * Math.cos(v * 5f - tt * 0.8f)) * 12f;
-                        float px = r.left + 14f + u * (r.width() - 28f);
-                        float py = r.top + r.height() * 0.32f + v * r.height() * 0.50f - elev;
-                        if (cc == 0) tmpPath.moveTo(px, py);
-                        else tmpPath.lineTo(px, py);
-                    }
-                    paint.setColor(withAlpha(acc, 0.25f + 0.55f * (rr / (float) rows)));
-                    paint.setStrokeWidth(1f);
-                    c.drawPath(tmpPath, paint);
-                }
-            } else if (kind == 2) {
-                float rad = Math.min(r.width(), r.height()) * 0.32f;
-                for (int ring = 1; ring <= 4; ring++) {
-                    c.save();
-                    c.translate(cx, cy);
-                    c.rotate(tt * (ring % 2 == 0 ? 18f : -24f));
-                    paint.setColor(withAlpha(acc, 0.25f + 0.18f * ring));
-                    paint.setStrokeWidth(1.3f);
-                    float rr = rad * ring * 0.28f;
-                    tmpRect.set(-rr, -rr, rr, rr);
-                    c.drawArc(tmpRect, 0, 230, false, paint);
-                    c.restore();
-                }
-            } else {
-                float rad = Math.min(r.width(), r.height()) * 0.34f;
-                for (int i = 0; i < 7; i++) {
-                    double a = tt * 0.5f + i * Math.PI * 2.0 / 7.0;
-                    float px = cx + (float) Math.cos(a) * rad;
-                    float py = cy + (float) Math.sin(a) * rad * 0.55f;
-                    paint.setColor(withAlpha(acc, 0.3f));
-                    paint.setStrokeWidth(0.9f);
-                    c.drawLine(cx, cy, px, py, paint);
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(withAlpha(mixColor(acc, 0xFFFFFFFF, 0.4f), 0.9f));
-                    c.drawCircle(px, py, 3.2f, paint);
-                    paint.setStyle(Paint.Style.STROKE);
-                }
-            }
-        }
-
-        private void viewComms(Canvas c, int acc, RectF b) {
-            RectF hero = new RectF(b.left, b.top + 2f, b.right, b.top + 128f);
-            miniCard(c, hero, acc, 0.42f);
-            drawText(c, hero.left + 16f, hero.top + 22f, "AI CALL BRIDGE // VAPI READY",
-                    8.6f, monoFont, withAlpha(acc, 0.92f), Paint.Align.LEFT, 0.1f);
-            int bars = 26;
-            float bw = (hero.width() - 36f) / bars, cy = hero.top + 68f;
-            paint.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < bars; i++) {
-                float env = (float) Math.sin(i / (float) (bars - 1) * Math.PI);
-                float amp = (0.35f + 0.65f * Math.abs((float) Math.sin(t * 4.2f + i * 0.52f))) * env;
-                if (callArmed) amp = Math.min(1f, amp * 1.35f);
-                float h = 6f + amp * 34f;
-                float xx = hero.left + 18f + i * bw + bw * 0.25f;
-                paint.setColor(withAlpha(mixColor(acc, 0xFFFFF0D2, amp * 0.35f), 0.88f));
-                tmpRect.set(xx, cy - h * 0.5f, xx + bw * 0.5f, cy + h * 0.5f);
-                c.drawRoundRect(tmpRect, 2f, 2f, paint);
-            }
-            drawText(c, hero.centerX(), hero.bottom - 12f,
-                    callArmed ? "REQUEST SHARED · READY FOR DESKTOP" : "STANDBY · NO ACTIVE CALL",
-                    8.2f, monoFont, 0xCCE6F2FF, Paint.Align.CENTER, 0.08f);
-
-            String[] names = {"PAI RELAY", "VOICE BRIDGE", "ANDROID OS"};
-            String[] subs = {"Share JSON request · Vapi", "Device STT / TTS linked", "Isolated mobile shell"};
-            int[] cols = {0xFFFFA45A, 0xFF3AF5B2, 0xFF00D4FF};
-            float y = hero.bottom + 16f;
-            for (int i = 0; i < 3; i++) {
-                RectF row = new RectF(b.left, y, b.right, y + 52f);
-                miniCard(c, row, cols[i], 0.34f);
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(withAlpha(cols[i], 0.22f));
-                c.drawCircle(row.left + 26f, row.centerY(), 13f, paint);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(1f);
-                paint.setColor(withAlpha(cols[i], 0.72f));
-                c.drawCircle(row.left + 26f, row.centerY(), 13f, paint);
-                drawText(c, row.left + 26f, row.centerY() + 4f, names[i].substring(0, 1),
-                        11f, dispFont, 0xFFF2FAFF, Paint.Align.CENTER, 0f);
-                drawText(c, row.left + 48f, row.centerY() - 3f, names[i],
-                        11.5f, sansFont, 0xFFEEF8FF, Paint.Align.LEFT, 0f);
-                drawText(c, row.left + 48f, row.centerY() + 12f, subs[i],
-                        8.2f, monoFont, 0xCCA5C6DE, Paint.Align.LEFT, 0.04f);
-                y += 62f;
-            }
-            RectF btn = new RectF(b.left, b.bottom - 40f, b.right, b.bottom - 4f);
-            pillButton(c, btn, "PREPARE AI CALL REQUEST", acc, callArmed);
-            controlHits.add(new ControlHit("prepare_call", btn));
-        }
-
-        private void viewRadar(Canvas c, int acc, RectF b) {
-            float sr = 104f, cx = b.centerX(), cy = b.top + 116f;
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(0xFF04101E, 0.6f));
-            c.drawCircle(cx, cy, sr, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.2f);
-            paint.setColor(withAlpha(acc, 0.50f));
-            c.drawCircle(cx, cy, sr, paint);
-            paint.setStrokeWidth(0.8f);
-            paint.setColor(withAlpha(acc, 0.2f));
-            c.drawCircle(cx, cy, sr * 0.33f, paint);
-            c.drawCircle(cx, cy, sr * 0.66f, paint);
-            c.drawLine(cx - sr, cy, cx + sr, cy, paint);
-            c.drawLine(cx, cy - sr, cx, cy + sr, paint);
-
-            float sweep = (t * 1.45f) % (float) (Math.PI * 2.0);
-            float sweepDeg = (float) Math.toDegrees(sweep);
-            paint.setStyle(Paint.Style.FILL);
-            tmpRect.set(cx - sr, cy - sr, cx + sr, cy + sr);
-            for (int k = 0; k < 16; k++) {
-                paint.setColor(withAlpha(acc, 0.045f * (16 - k) / 16f));
-                c.drawArc(tmpRect, sweepDeg - k * 2.6f, 3f, true, paint);
-            }
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.6f);
-            paint.setColor(mixColor(acc, 0xFFFFFFFF, 0.4f));
-            c.drawLine(cx, cy, cx + (float) Math.cos(sweep) * sr, cy + (float) Math.sin(sweep) * sr, paint);
-
-            float age = t - radarPingT;
-            if (age >= 0f && age < 1.6f) {
-                paint.setStrokeWidth(2f);
-                paint.setColor(withAlpha(acc, 0.85f * (1f - age / 1.6f)));
-                c.drawCircle(cx, cy, sr * (age / 1.6f), paint);
-            }
-
-            float[] angs = {0.42f, 1.95f, 3.75f, 5.12f};
-            float[] dists = {0.62f, 0.44f, 0.72f, 0.52f};
-            String[] lbls = {cachedLink, "BT-AUDIO", "LOCAL", "PC-SYNC"};
-            int[] cols = {0xFF00D4FF, 0xFF3AF5B2, 0xFF9E82FF, 0xFFFFBD61};
-            for (int i = 0; i < 4; i++) {
-                float bx = cx + (float) Math.cos(angs[i]) * sr * dists[i];
-                float by = cy + (float) Math.sin(angs[i]) * sr * dists[i];
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(withAlpha(cols[i], 0.9f));
-                c.drawCircle(bx, by, 3.8f, paint);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(1f);
-                paint.setColor(withAlpha(cols[i], 0.55f));
-                c.drawCircle(bx, by, 8f, paint);
-                drawText(c, i == 1 ? bx : bx + 9f, i == 1 ? by + 16f : by - 6f, lbls[i],
-                        7.8f, monoFont, cols[i], i == 1 ? Paint.Align.CENTER : Paint.Align.LEFT, 0.06f);
-            }
-
-            float ry = cy + sr + 22f, cw = (b.width() - 10f) * 0.5f;
-            RectF r1 = new RectF(b.left, ry, b.left + cw, ry + 58f);
-            RectF r2 = new RectF(b.left + cw + 10f, ry, b.right, ry + 58f);
-            miniCard(c, r1, acc, 0.36f);
-            miniCard(c, r2, 0xFF3AF5B2, 0.36f);
-            drawText(c, r1.centerX(), r1.top + 20f, "BATTERY", 8f, monoFont, withAlpha(acc, 0.9f), Paint.Align.CENTER, 0.1f);
-            drawText(c, r1.centerX(), r1.top + 43f, cachedBat + "%", 17f, dispFont, 0xFFF0FAFF, Paint.Align.CENTER, 0f);
-            drawText(c, r2.centerX(), r2.top + 20f, "LINK", 8f, monoFont, 0xE63AF5B2, Paint.Align.CENTER, 0.1f);
-            drawText(c, r2.centerX(), r2.top + 43f, cachedLink, 17f, dispFont, 0xFFF0FAFF, Paint.Align.CENTER, 0f);
-
-            RectF btn = new RectF(b.left, b.bottom - 40f, b.right, b.bottom - 4f);
-            pillButton(c, btn, "SEND RADAR PING", acc, age < 0.8f);
-            controlHits.add(new ControlHit("radar_ping", btn));
-        }
-
-        private void viewVault(Canvas c, int acc, RectF b) {
-            int done = 0;
-            for (NoteItem n : notes) if (n.done) done++;
-            float pct = notes.isEmpty() ? 0f : done / (float) notes.size();
-
-            RectF hdr = new RectF(b.left, b.top + 2f, b.right, b.top + 68f);
-            miniCard(c, hdr, acc, 0.42f);
-            drawText(c, hdr.left + 16f, hdr.top + 26f, "LOCAL PERSISTENT NOTES", 8.6f, monoFont,
-                    withAlpha(acc, 0.92f), Paint.Align.LEFT, 0.1f);
-            drawText(c, hdr.left + 16f, hdr.top + 49f, done + " of " + notes.size() + " completed",
-                    13f, sansFont, 0xFFF0FAFF, Paint.Align.LEFT, 0f);
-            tmpRect.set(hdr.right - 108f, hdr.centerY() - 4f, hdr.right - 16f, hdr.centerY() + 4f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(acc, 0.16f));
-            c.drawRoundRect(tmpRect, 4f, 4f, paint);
-            paint.setColor(withAlpha(acc, 0.92f));
-            tmpRect.right = tmpRect.left + Math.max(6f, tmpRect.width() * pct);
-            c.drawRoundRect(tmpRect, 4f, 4f, paint);
-
-            float y = hdr.bottom + 12f;
-            int maxShow = Math.min(4, notes.size());
-            for (int i = 0; i < maxShow; i++) {
-                NoteItem n = notes.get(i);
-                RectF row = new RectF(b.left, y, b.right, y + 56f);
-                miniCard(c, row, n.done ? 0xFF3AF5B2 : acc, 0.36f);
-                tmpRect.set(row.left + 14f, row.centerY() - 11f, row.left + 36f, row.centerY() + 11f);
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(n.done ? 0x403AF5B2 : 0x00000000);
-                c.drawRoundRect(tmpRect, 6f, 6f, paint);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(1.3f);
-                paint.setColor(withAlpha(n.done ? 0xFF3AF5B2 : acc, 0.85f));
-                c.drawRoundRect(tmpRect, 6f, 6f, paint);
-                if (n.done) {
-                    tmpPath.reset();
-                    tmpPath.moveTo(tmpRect.left + 5f, tmpRect.centerY() + 1f);
-                    tmpPath.lineTo(tmpRect.left + 9f, tmpRect.bottom - 6f);
-                    tmpPath.lineTo(tmpRect.right - 5f, tmpRect.top + 6f);
-                    paint.setColor(0xFFE8FFF5);
-                    paint.setStrokeWidth(1.8f);
-                    c.drawPath(tmpPath, paint);
-                }
-                String title = n.text.length() > 26 ? n.text.substring(0, 25) + "…" : n.text;
-                drawText(c, row.left + 48f, row.centerY() - 3f, title, 12f, sansFont,
-                        n.done ? 0x90ACC8DC : 0xFFEEF8FF, Paint.Align.LEFT, 0f);
-                drawText(c, row.left + 48f, row.centerY() + 13f, n.meta, 8f, monoFont,
-                        withAlpha(acc, 0.72f), Paint.Align.LEFT, 0.06f);
-                controlHits.add(new ControlHit("note:" + i, row));
-                y += 64f;
-            }
-
-            RectF btn = new RectF(b.left, b.bottom - 40f, b.right, b.bottom - 4f);
-            pillButton(c, btn, "+ ADD LOCAL NOTE", acc, false);
-            controlHits.add(new ControlHit("add_note", btn));
-        }
-
-        private void viewVoice(Canvas c, int acc, RectF b) {
-            float cx = b.centerX(), cy = b.top + 128f, baseR = 64f;
-            int bars = 56;
-            float boost = voiceBoost ? 1.45f : 1f;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(withAlpha(acc, 0.25f));
-            c.drawCircle(cx, cy, baseR - 8f, paint);
-
-            paint.setXfermode(addMode);
-            paint.setStrokeWidth(2.1f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            for (int i = 0; i < bars; i++) {
-                double ang = i * Math.PI * 2.0 / bars;
-                float wave = clamp((float) (0.42 + 0.28 * Math.sin(ang * 5.0 + t * 4.4)
-                        + 0.18 * Math.cos(ang * 9.0 - t * 5.8) + 0.12 * Math.sin(ang * 14.0 + t * 3.1)), 0.08f, 1f);
-                float ln = (6f + wave * 30f) * boost;
-                float ca = (float) Math.cos(ang), sa = (float) Math.sin(ang);
-                paint.setColor(withAlpha(mixColor(acc, 0xFFFFFFFF, wave * 0.4f), 0.78f));
-                c.drawLine(cx + ca * baseR, cy + sa * baseR, cx + ca * (baseR + ln), cy + sa * (baseR + ln), paint);
-            }
-            paint.setXfermode(null);
-            drawText(c, cx, cy + 4f, voiceBoost ? "BOOST" : "LIVE", 16f, dispFont, 0xFFF0FCFF, Paint.Align.CENTER, 0.18f);
-            drawText(c, cx, cy + 20f, "ANDROID STT", 7.8f, monoFont, withAlpha(acc, 0.88f), Paint.Align.CENTER, 0.1f);
-
-            RectF chip = new RectF(b.left, b.bottom - 134f, b.right, b.bottom - 88f);
-            miniCard(c, chip, acc, 0.36f);
-            String msg = lastHeard.isEmpty() ? lastReply : ("“" + lastHeard + "” → " + lastReply);
-            if (msg.length() > 38) msg = msg.substring(0, 37) + "…";
-            drawText(c, chip.centerX(), chip.centerY() + 3f, msg, 9.8f, sansFont, 0xFFECF8FF, Paint.Align.CENTER, 0f);
-
-            RectF spk = new RectF(b.left, b.bottom - 80f, b.right, b.bottom - 44f);
-            pillButton(c, spk, "TAP TO SPEAK (STT + TTS)", acc, true);
-            controlHits.add(new ControlHit("start_stt", spk));
-
-            RectF btn = new RectF(b.left, b.bottom - 38f, b.right, b.bottom - 2f);
-            pillButton(c, btn, voiceBoost ? "DISABLE WAVE BOOST" : "AMPLIFY LISTENING RING", acc, voiceBoost);
-            controlHits.add(new ControlHit("toggle_voice", btn));
-        }
-
-        private void viewOs(Canvas c, int acc, RectF b) {
-            RectF info = new RectF(b.left, b.top + 2f, b.right, b.top + 84f);
-            miniCard(c, info, acc, 0.42f);
-            drawText(c, info.left + 16f, info.top + 26f, "PAI-OS // ANDROID ONLY", 8.8f, monoFont,
-                    withAlpha(acc, 0.94f), Paint.Align.LEFT, 0.12f);
-            drawText(c, info.left + 16f, info.top + 48f, Build.MANUFACTURER + " " + Build.MODEL,
-                    13.5f, sansFont, 0xFFF2FBFF, Paint.Align.LEFT, 0f);
-            drawText(c, info.left + 16f, info.top + 66f, "Android " + Build.VERSION.RELEASE + " · API " + Build.VERSION.SDK_INT + " · Native Canvas",
-                    8f, monoFont, 0xCCA5C6DE, Paint.Align.LEFT, 0.04f);
-
-            drawText(c, b.left + 2f, info.bottom + 28f, "ORB ACCENT THEME", 8.6f, monoFont,
-                    withAlpha(acc, 0.9f), Paint.Align.LEFT, 0.12f);
-            float swY = info.bottom + 40f;
-            float swW = (b.width() - 24f) / THEME_COLORS.length;
-            for (int i = 0; i < THEME_COLORS.length; i++) {
-                RectF sr = new RectF(b.left + i * (swW + 8f), swY, b.left + i * (swW + 8f) + swW, swY + 46f);
-                boolean act = i == themeIdx;
-                miniCard(c, sr, THEME_COLORS[i], act ? 0.55f : 0.28f);
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(THEME_COLORS[i]);
-                c.drawCircle(sr.centerX(), sr.top + 16f, 7.5f, paint);
-                drawText(c, sr.centerX(), sr.bottom - 8f, THEME_NAMES[i], 7.6f, monoFont,
-                        act ? 0xFFF0FAFF : 0xB3BED4E8, Paint.Align.CENTER, 0.06f);
-                controlHits.add(new ControlHit("theme:" + i, sr));
-            }
-
-            RectF t1 = new RectF(b.left, swY + 66f, b.right, swY + 106f);
-            pillButton(c, t1, "CAROUSEL AUTO-ORBIT: " + (autoOrbit ? "ON" : "OFF"), acc, autoOrbit);
-            controlHits.add(new ControlHit("toggle_orbit", t1));
-
-            RectF t2 = new RectF(b.left, t1.bottom + 12f, b.right, t1.bottom + 52f);
-            String gLbl = glowLevel > 1.1f ? "MAX" : glowLevel > 0.8f ? "STD" : "LOW";
-            pillButton(c, t2, "HOLO GLOW INTENSITY: " + gLbl, acc, glowLevel > 0.9f);
-            controlHits.add(new ControlHit("cycle_glow", t2));
-
-            RectF ft = new RectF(b.left, b.bottom - 54f, b.right, b.bottom - 4f);
-            miniCard(c, ft, 0xFF00D4FF, 0.28f);
-            drawText(c, ft.centerX(), ft.centerY() - 3f, "HOLD & DRAG ORB FOR 4 BUTTONS", 8.4f, monoFont,
-                    0xFFE1F5FF, Paint.Align.CENTER, 0.08f);
-            drawText(c, ft.centerX(), ft.centerY() + 12f, "Standalone Android app · Desktop not required",
-                    9.8f, sansFont, 0xCCA5C6DE, Paint.Align.CENTER, 0f);
-        }
-
-        private void drawGestureNav(Canvas c, float openP) {
-            if (openP > 0.35f) {
-                drawText(c, SW * 0.5f, 800f, "TAP BAR OR BACK TO RETURN HOME", 7.8f, monoFont,
-                        withAlpha(0xFFA0C2DC, 0.65f * openP), Paint.Align.CENTER, 0.1f);
-            }
-            homeBarHit.set(SW * 0.5f - 90f, 796f, SW * 0.5f + 90f, 838f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(mixColor(orbColor, 0xFFEBF8FF, 0.72f), 0.78f));
-            tmpRect.set(SW * 0.5f - 64f, 818f, SW * 0.5f + 64f, 822.8f);
-            c.drawRoundRect(tmpRect, 2.4f, 2.4f, paint);
-        }
-
-        private void drawText(Canvas c, float x, float y, String text, float size, Typeface tf,
-                              int color, Paint.Align align, float spacing) {
-            textPaint.setTypeface(tf);
-            textPaint.setTextSize(size);
-            textPaint.setColor(color);
-            textPaint.setTextAlign(align);
-            if (Build.VERSION.SDK_INT >= 21) {
-                textPaint.setLetterSpacing(spacing);
-            }
-            c.drawText(text, x, y, textPaint);
-        }
-
-        // ── Touch input: Hold & Drag Orb + Swipe Carousel + Window Controls ──
-        @Override
-        public boolean onTouchEvent(MotionEvent ev) {
-            float sx = (ev.getX() - vOffX) / Math.max(0.001f, vScale);
-            float sy = (ev.getY() - vOffY) / Math.max(0.001f, vScale);
-            int action = ev.getActionMasked();
-
-            if (action == MotionEvent.ACTION_DOWN) {
-                lastDragX = sx;
-                dragDist = 0f;
-                lastDragMs = SystemClock.uptimeMillis();
-                if (Math.hypot(sx - orbHitX, sy - orbHitY) <= orbHitR) {
-                    orbPressing = true;
-                    orbPressStartT = t;
-                    orbDragX = sx;
-                    orbDragY = sy;
-                    orbDragDist = 0f;
-                    orbMenuHover = -1;
-                    orbShowBead = false;
-                    orbHintTimer = 0f;
-                    draggingCarousel = false;
-                    return true;
-                }
-                draggingCarousel = true;
-                carouselTarget = null;
-                carouselVel = 0f;
-                return true;
-            }
-
-            if (action == MotionEvent.ACTION_MOVE) {
-                if (orbPressing) {
-                    updateOrbDrag(sx, sy);
-                    return true;
-                }
-                if (draggingCarousel) {
-                    float dx = sx - lastDragX;
-                    lastDragX = sx;
-                    dragDist += Math.abs(dx);
-                    long now = SystemClock.uptimeMillis();
-                    float dt = Math.max(0.008f, (now - lastDragMs) / 1000f);
-                    lastDragMs = now;
-                    float dAng = dx * 0.0115f;
-                    carouselAngle += dAng;
-                    carouselVel = dAng / dt;
-                    return true;
-                }
-            }
-
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                if (orbPressing) {
-                    int sel = orbMenuHover;
-                    boolean active = orbMenuOpen > 0.25f || orbMenuTarget > 0.5f;
-                    boolean dragged = orbDragDist >= ORB_SELECT_MIN_PX;
-                    orbPressing = false;
-                    orbShowBead = false;
-                    orbMenuTarget = 0f;
-                    orbMenuHover = -1;
-                    if (action == MotionEvent.ACTION_UP && active && dragged && sel >= 0 && sel < ORB_ACTIONS.length) {
-                        triggerOrbAction(ORB_ACTIONS[sel].id);
-                    } else if (action == MotionEvent.ACTION_UP && !dragged) {
-                        orbPulse = 0.42f;
-                        orbHintTimer = 2.2f;
-                    }
-                    return true;
-                }
-
-                boolean wasDrag = dragDist > 12f;
-                draggingCarousel = false;
-                if (wasDrag) {
-                    if (Math.abs(carouselVel) < 0.25f) {
-                        carouselTarget = snapAngleFor(focusNearest());
-                    }
-                    return true;
-                }
-                if (action == MotionEvent.ACTION_UP) {
-                    handleTap(sx, sy);
-                }
-                return true;
-            }
-            return true;
-        }
-
-        private void handleTap(float sx, float sy) {
-            if (openProgress > 0.5f) {
-                if (closeHit.contains(sx, sy) || homeBarHit.contains(sx, sy)) {
-                    closeApp();
-                    return;
-                }
-                for (int i = controlHits.size() - 1; i >= 0; i--) {
-                    ControlHit ch = controlHits.get(i);
-                    if (ch.rect.contains(sx, sy)) {
-                        triggerControl(ch.id);
-                        return;
-                    }
-                }
-            }
-
-            for (int i = iconHits.size() - 1; i >= 0; i--) {
-                IconHit ih = iconHits.get(i);
-                if (Math.hypot(sx - ih.x, sy - ih.y) <= ih.r) {
-                    if (openTarget > 0.5f && selectedIdx == ih.idx) closeApp();
-                    else openApp(ih.idx);
-                    return;
-                }
-            }
-
-            if (Math.hypot(sx - orbHitX, sy - orbHitY) <= orbHitR) {
-                orbHintTimer = 2.2f;
-                return;
-            }
-
-            if (openProgress > 0.5f && !windowRect.contains(sx, sy)) {
-                closeApp();
-            }
-        }
-
-        private void triggerControl(String cid) {
-            if ("gallery_prev".equals(cid)) {
-                galleryIdx = (galleryIdx - 1 + SLIDE_TITLES.length) % SLIDE_TITLES.length;
-            } else if ("gallery_next".equals(cid)) {
-                galleryIdx = (galleryIdx + 1) % SLIDE_TITLES.length;
-            } else if (cid.startsWith("gallery:")) {
-                galleryIdx = Integer.parseInt(cid.substring(8));
-            } else if (cid.startsWith("note:")) {
-                int i = Integer.parseInt(cid.substring(5));
-                if (i >= 0 && i < notes.size()) {
-                    notes.get(i).done = !notes.get(i).done;
-                    saveNotes();
-                }
-            } else if ("add_note".equals(cid)) {
-                showAddNoteDialog();
-            } else if ("prepare_call".equals(cid)) {
-                showPrepareCallDialog();
-            } else if ("radar_ping".equals(cid)) {
-                radarPingT = t;
-                orbPulse = 0.75f;
-            } else if ("start_stt".equals(cid)) {
-                startVoiceRecognition();
-            } else if ("toggle_voice".equals(cid)) {
-                voiceBoost = !voiceBoost;
-                orbPulse = 0.9f;
-            } else if (cid.startsWith("theme:")) {
-                themeIdx = Integer.parseInt(cid.substring(6)) % THEME_COLORS.length;
-                prefs.edit().putInt("themeIdx", themeIdx).apply();
-                orbPulse = 0.8f;
-            } else if ("toggle_orbit".equals(cid)) {
-                autoOrbit = !autoOrbit;
-                prefs.edit().putBoolean("autoOrbit", autoOrbit).apply();
-            } else if ("cycle_glow".equals(cid)) {
-                glowLevel = glowLevel > 1.1f ? 0.7f : (glowLevel > 0.9f ? 1.25f : 1.0f);
-                prefs.edit().putFloat("glowLevel", glowLevel).apply();
-            }
-        }
+        android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return 0;
+        android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        return mi.totalMem <= 0 ? 0 : (int) Math.round((1.0 - (double) mi.availMem / (double) mi.totalMem) * 100.0);
     }
 }

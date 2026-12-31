@@ -1,7 +1,9 @@
 param(
     [string]$SdkRoot = $env:ANDROID_HOME,
     [string]$Platform = "android-35",
-    [string]$BuildTools = "35.0.0"
+    [string]$BuildTools = "35.0.0",
+    [int]$VersionCode = 4,
+    [string]$VersionName = "2.1.0"
 )
 $ErrorActionPreference = "Stop"
 
@@ -61,8 +63,8 @@ try {
         "--manifest", (Join-Path $src "AndroidManifest.xml"),
         "--min-sdk-version", "26",
         "--target-sdk-version", "34",
-        "--version-code", "1",
-        "--version-name", "1.0.0",
+        "--version-code", "$VersionCode",
+        "--version-name", "$VersionName",
         "-o", $base, $resourceZip
     )
 
@@ -97,7 +99,20 @@ try {
         "--out", $apk, $aligned
     )
     Invoke-BuildCmd (Join-Path $tools "apksigner.bat") @("verify", "--verbose", $apk)
-    Write-Output "Built Holo OS APK: $apk"
+    $sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
+    $apkInfo = Get-Item -LiteralPath $apk
+    $meta = [ordered]@{
+        version_code = $VersionCode
+        version_name = $VersionName
+        filename     = $apkInfo.Name
+        size         = $apkInfo.Length
+        sha256       = $sha
+        built_at     = (Get-Date).ToString("yyyy-MM-dd HH:mm")
+    } | ConvertTo-Json -Depth 2
+    $metaPath = Join-Path $outDir "holo-os-meta.json"
+    [System.IO.File]::WriteAllText($metaPath, $meta, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Output "Built Holo OS APK v$VersionName (code $VersionCode): $apk"
+    Write-Output "Update metadata: $metaPath (sha256=$sha)"
 } finally {
     if (Test-Path -LiteralPath $work) {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

@@ -862,6 +862,12 @@ class DashboardServer:
             finally:
                 self._clients.discard(websocket)
 
+        try:
+            from dashboard.mobile_api import mount_mobile_api
+            mount_mobile_api(app, _auth, self)
+        except Exception as _exc:
+            print(f"[Dashboard] Compact OS mobile API unavailable: {_exc}")
+
         return app
 
     # ── serve ─────────────────────────────────────────────────────────────
