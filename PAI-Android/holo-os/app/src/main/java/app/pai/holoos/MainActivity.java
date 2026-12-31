@@ -26,8 +26,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.telecom.TelecomManager;
 import android.telephony.TelephonyManager;
 import android.text.Editable;
@@ -78,12 +82,17 @@ import app.pai.holoos.ui.HoloCanvasView;
  * PAI Compact OS (Android) — Real-feature holographic mobile launcher & desktop bridge.
  */
 public class MainActivity extends Activity implements HoloCanvasView.Listener {
-    private static final int REQ_SPEECH = 77;
     private static final int REQ_PICK_IMAGE = 78;
     private static final int REQ_PERM_LOC = 81;
     private static final int REQ_PERM_CALL = 82;
     private static final int REQ_PERM_ANSWER = 83;
     private static final int REQ_PERM_NOTIF = 84;
+    private static final int REQ_PERM_AUDIO = 85;
+    private static final long AWAKE_IDLE_MS = 15_000L;
+    private static final String[] WAKE_PHRASES = {
+            "hey pai", "hey pi", "hey pie", "hey pay", "hey p a i", "hi pai", "ok pai", "pai wake up",
+            "hey prosenjit", "hey prosonjit", "hey prasenjit", "hey prosanjit", "hi prosenjit"
+    };
 
     private LocalStore store;
     private DesktopBridge bridge;
@@ -122,6 +131,26 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     private boolean updateBusy = false;
     private boolean paiThinking = false;
     private boolean speakReplies = true;
+    private SpeechRecognizer recognizer;
+    private Intent recIntent;
+    private boolean inForeground = false;
+    private boolean micListening = false;
+    private String voiceState = "SLEEPING";
+    private long awakeUntilMs = 0L;
+    private final Runnable restartListen = new Runnable() {
+        @Override
+        public void run() {
+            ensureListening();
+        }
+    };
+    private final Runnable sleepTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if ("LISTENING".equals(voiceState) && System.currentTimeMillis() >= awakeUntilMs) {
+                setVoiceState("SLEEPING");
+            }
+        }
+    };
 
     private static final class AppEntry {
         final String label;
@@ -172,9 +201,27 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
             @Override
             public void onInit(int status) {
                 ttsReady = (status == TextToSpeech.SUCCESS);
+                if (ttsReady) {
+                    pickMaleVoice(tts);
+                    tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                        @Override public void onStart(String id) {
+                            ui.post(() -> {
+                                stopListening();
+                                setVoiceState("SPEAKING");
+                            });
+                        }
+                        @Override public void onDone(String id) {
+                            ui.post(() -> onSpeechFinished());
+                        }
+                        @Override public void onError(String id) {
+                            ui.post(() -> onSpeechFinished());
+                        }
+                    });
+                }
             }
         });
 
+        initHandsFreeVoice();
         requestNotifPermIfNeeded();
         loadInstalledAppsAsync();
         if (!handlePairingIntent(getIntent()) && store.isDesktopLinked()) {
@@ -227,17 +274,29 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        inForeground = true;
         if (canvasView != null) canvasView.resumeLoop();
+        scheduleListen(400L);
     }
 
     @Override
     protected void onPause() {
+        inForeground = false;
+        ui.removeCallbacks(restartListen);
+        ui.removeCallbacks(sleepTimeout);
+        stopListening();
         if (canvasView != null) canvasView.pauseLoop();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacks(restartListen);
+        ui.removeCallbacks(sleepTimeout);
+        if (recognizer != null) {
+            recognizer.destroy();
+            recognizer = null;
+        }
         if (tts != null) {
             tts.stop();
             tts.shutdown();
@@ -273,8 +332,8 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
 
     @Override
     public void onOrbAction(String actionId) {
-        if ("voice".equals(actionId)) {
-            startVoiceInput();
+        if ("brief".equals(actionId)) {
+            canvasView.openAppById("brief");
         } else if ("pc".equals(actionId)) {
             showConnectDesktopDialog();
         } else if ("images".equals(actionId)) {
@@ -409,8 +468,151 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         });
     }
 
+    private void pickMaleVoice(TextToSpeech engine) {
+        engine.setPitch(0.82f);
+        engine.setSpeechRate(0.98f);
+        if (Build.VERSION.SDK_INT < 21 || engine.getVoices() == null) return;
+        String[] hints = {"male", "rjd", "rjs", "fis", "tpd", "iom", "iol", "iob", "gba", "ene", "end", "aub", "aud"};
+        Voice best = null;
+        int bestScore = -1;
+        for (Voice v : engine.getVoices()) {
+            if (v.getLocale() == null || !"en".equalsIgnoreCase(v.getLocale().getLanguage())) continue;
+            String n = v.getName().toLowerCase(Locale.ROOT);
+            String feats = v.getFeatures() == null ? "" : v.getFeatures().toString().toLowerCase(Locale.ROOT);
+            if (n.contains("female") || feats.contains("gender=female")) continue;
+            int score = feats.contains("gender=male") ? 5 : 0;
+            for (String h : hints) {
+                if (n.contains(h)) {
+                    score += 3;
+                    break;
+                }
+            }
+            if ("IN".equalsIgnoreCase(v.getLocale().getCountry()) || "GB".equalsIgnoreCase(v.getLocale().getCountry())) score += 1;
+            if (!v.isNetworkConnectionRequired()) score += 1;
+            if (score > bestScore) {
+                bestScore = score;
+                best = v;
+            }
+        }
+        if (best != null) engine.setVoice(best);
+    }
+
+    private void setVoiceState(String state) {
+        voiceState = state;
+        if (canvasView != null) canvasView.setOrbState(state);
+        if ("LISTENING".equals(state)) {
+            awakeUntilMs = System.currentTimeMillis() + AWAKE_IDLE_MS;
+            ui.removeCallbacks(sleepTimeout);
+            ui.postDelayed(sleepTimeout, AWAKE_IDLE_MS + 200L);
+        } else {
+            ui.removeCallbacks(sleepTimeout);
+        }
+        if ("pai".equals(currentApp)) rebuildPanel();
+    }
+
+    private void onSpeechFinished() {
+        if ("SPEAKING".equals(voiceState)) {
+            setVoiceState("LISTENING");
+        }
+        scheduleListen(350L);
+    }
+
+    private void initHandsFreeVoice() {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_PERM_AUDIO);
+            return;
+        }
+        if (recognizer != null || !SpeechRecognizer.isRecognitionAvailable(this)) return;
+        // ponytail: stock SpeechRecognizer may beep on restart on some OEMs; swap in Vosk/Porcupine if silent always-on is required.
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        recIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+        recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault());
+        recognizer.setRecognitionListener(new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) {}
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float rmsdB) {}
+            @Override public void onBufferReceived(byte[] buffer) {}
+            @Override public void onEndOfSpeech() {}
+            @Override public void onPartialResults(Bundle partialResults) {}
+            @Override public void onEvent(int eventType, Bundle params) {}
+            @Override public void onError(int error) {
+                micListening = false;
+                long delay = (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) ? 2200L : 700L;
+                scheduleListen(delay);
+            }
+            @Override public void onResults(Bundle results) {
+                micListening = false;
+                ArrayList<String> list = results == null ? null : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                if (list != null && !list.isEmpty()) handleHeardSpeech(list.get(0));
+                scheduleListen(450L);
+            }
+        });
+        setVoiceState("SLEEPING");
+    }
+
+    private void scheduleListen(long delayMs) {
+        ui.removeCallbacks(restartListen);
+        if (!inForeground || "SPEAKING".equals(voiceState) || "THINKING".equals(voiceState)) return;
+        ui.postDelayed(restartListen, delayMs);
+    }
+
+    private void ensureListening() {
+        if (!inForeground || micListening || "SPEAKING".equals(voiceState) || "THINKING".equals(voiceState)) return;
+        if (recognizer == null) {
+            if (Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                initHandsFreeVoice();
+            }
+            return;
+        }
+        try {
+            micListening = true;
+            recognizer.startListening(recIntent);
+        } catch (Exception e) {
+            micListening = false;
+            scheduleListen(1500L);
+        }
+    }
+
+    private void stopListening() {
+        if (recognizer != null && micListening) {
+            try {
+                recognizer.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        micListening = false;
+    }
+
+    private void handleHeardSpeech(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return;
+        String clean = raw.trim();
+        String low = clean.toLowerCase(Locale.ROOT);
+        if ("SLEEPING".equals(voiceState)) {
+            for (String w : WAKE_PHRASES) {
+                if (low.contains(w)) {
+                    int idx = low.indexOf(w) + w.length();
+                    String tail = clean.substring(idx).replaceAll("^[,\\.\\s]+", "").trim();
+                    setVoiceState("LISTENING");
+                    if (!tail.isEmpty()) askPaiEngine(tail);
+                    else speak("Yes, sir.");
+                    return;
+                }
+            }
+            return;
+        }
+        if (low.equals("sleep") || low.contains("go to sleep") || low.contains("stop listening") || low.contains("goodnight")) {
+            setVoiceState("SLEEPING");
+            return;
+        }
+        askPaiEngine(clean);
+    }
+
     private void speak(String text) {
         if (ttsReady && tts != null && text != null && !text.isEmpty()) {
+            stopListening();
+            setVoiceState("SPEAKING");
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pai_compact");
         }
     }
@@ -460,7 +662,7 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
                 : (!store.getString("gemini_api_key", "").isEmpty() ? acc : 0xFFFFBD61);
 
         LinearLayout hdr = card(badgeCol);
-        hdr.addView(txt("ENGINE: " + engineLabel + (paiThinking ? "  ·  THINKING…" : "  ·  READY"),
+        hdr.addView(txt("ENGINE: " + engineLabel + "  ·  " + voiceState,
                 9.2f, badgeCol, true, true));
         LinearLayout topBtns = row();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -484,12 +686,11 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         hdr.addView(topBtns, tlp);
         panelBody.addView(hdr);
 
-        // Input & Voice bar right at top so keyboard never hides it in landscape or portrait
+        // Text fallback input (voice is hands-free: say "Hey PAI" or "Hey Prosenjit" — no mic button)
         LinearLayout comp = card(acc);
-        final EditText askIn = input("Ask PAI anything or give a command…", acc);
+        final EditText askIn = input("Type or say 'Hey PAI'…", acc);
         comp.addView(askIn);
-        LinearLayout cBtns = row();
-        Button sendBtn = btn(paiThinking ? "…" : "SEND", acc, true);
+        Button sendBtn = btn(paiThinking ? "THINKING…" : "SEND", acc, true);
         sendBtn.setEnabled(!paiThinking);
         sendBtn.setOnClickListener(v -> {
             String q = askIn.getText().toString().trim();
@@ -498,11 +699,7 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
                 askPaiEngine(q);
             }
         });
-        Button micBtn = btn("MIC", 0xFF5AE8FF, false);
-        micBtn.setOnClickListener(v -> startVoiceInput());
-        cBtns.addView(sendBtn, lpWeight(1.4f, 6));
-        cBtns.addView(micBtn, lpWeight(0.8f, 0));
-        comp.addView(cBtns, tlp);
+        comp.addView(sendBtn, tlp);
         panelBody.addView(comp);
 
         JSONArray chat = store.getArray("pai_chat");
@@ -592,6 +789,8 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         if (raw == null || raw.trim().isEmpty()) return;
         appendChat("user", raw, "", "");
         paiThinking = true;
+        stopListening();
+        setVoiceState("THINKING");
         if (!"pai".equals(currentApp)) canvasView.openAppById("pai");
         else rebuildPanel();
 
@@ -610,6 +809,10 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
                     paiThinking = false;
                     appendChat("pai", rep.text, rep.engineTag, rep.toolsUsed);
                     if (speakReplies) speak(rep.text);
+                    else {
+                        setVoiceState("LISTENING");
+                        scheduleListen(400L);
+                    }
                     if ("pai".equals(currentApp)) rebuildPanel();
                 });
             } catch (Exception e) {
@@ -620,8 +823,14 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
                         String fallback = runLocalFallbackTool(raw);
                         appendChat("pai", fallback, "LOCAL", "");
                         if (speakReplies) speak(fallback);
+                        else {
+                            setVoiceState("LISTENING");
+                            scheduleListen(400L);
+                        }
                     } else {
                         appendChat("pai", "Engine error: " + msg, "ERROR", "");
+                        setVoiceState("LISTENING");
+                        scheduleListen(600L);
                     }
                     if ("pai".equals(currentApp)) rebuildPanel();
                 });
@@ -1040,10 +1249,7 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         if ("nlu".equals(msgPlatform)) {
             Button run = btn("EXECUTE COMMAND", acc, true);
             run.setOnClickListener(v -> handleNaturalCommand(bodyIn.getText().toString().trim()));
-            Button mic = btn("VOICE", 0xFF5AE8FF, false);
-            mic.setOnClickListener(v -> startVoiceInput());
-            acts.addView(run, lpWeight(1.5f, 6));
-            acts.addView(mic, lpWeight(0.8f, 0));
+            acts.addView(run, lpWeight(1f, 0));
         } else {
             Button appBtn = btn("OPEN IN " + msgPlatform.toUpperCase(Locale.ROOT), acc, true);
             appBtn.setOnClickListener(v -> openMessagingApp(msgPlatform, toIn.getText().toString().trim(), bodyIn.getText().toString().trim()));
@@ -2341,17 +2547,6 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         }
     }
 
-    private void startVoiceInput() {
-        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to PAI Compact OS");
-        try {
-            startActivityForResult(i, REQ_SPEECH);
-        } catch (Exception e) {
-            toast("No speech app available.");
-        }
-    }
-
     private void handleNaturalCommand(String raw) {
         askPaiEngine(raw);
     }
@@ -2359,10 +2554,7 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == REQ_SPEECH && res == RESULT_OK && data != null) {
-            ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            if (list != null && !list.isEmpty()) handleNaturalCommand(list.get(0));
-        } else if (req == REQ_PICK_IMAGE && res == RESULT_OK && data != null && data.getData() != null) {
+        if (req == REQ_PICK_IMAGE && res == RESULT_OK && data != null && data.getData() != null) {
             try {
                 InputStream is = getContentResolver().openInputStream(data.getData());
                 if (is != null) {
@@ -2391,6 +2583,10 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             if (req == REQ_PERM_LOC) fetchWeatherWithGps();
             else if (req == REQ_PERM_ANSWER) rebuildPanel();
+            else if (req == REQ_PERM_AUDIO) {
+                initHandsFreeVoice();
+                scheduleListen(300L);
+            }
         }
     }
 

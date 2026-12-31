@@ -107,7 +107,7 @@ public final class HoloCanvasView extends View {
     };
 
     private final OrbAct[] ORB_ACTS = {
-            new OrbAct("voice", "VOICE", "VOICE", -90f, 0xFF5AE8FF, "voice"),
+            new OrbAct("brief", "BRIEF", "BRIEF", -90f, 0xFF5AE8FF, "brief"),
             new OrbAct("pc", "PC LINK", "PC LINK", 0f, 0xFF3AF5B2, "pc"),
             new OrbAct("home", "HOME", "APPS", 90f, 0xFFFFBD61, "home"),
             new OrbAct("images", "IMAGES", "IMAGES", 180f, 0xFF9E82FF, "images"),
@@ -170,6 +170,7 @@ public final class HoloCanvasView extends View {
 
     private boolean desktopLinked = false;
     private String desktopLabel = "CONNECT PC";
+    private String orbState = "SLEEPING";
     private int themeIdx = 0;
     private boolean autoOrbit = true;
     private float glowLevel = 1.0f;
@@ -204,6 +205,18 @@ public final class HoloCanvasView extends View {
         this.desktopLinked = linked;
         this.desktopLabel = (label == null || label.isEmpty()) ? (linked ? "PC LINKED" : "CONNECT PC") : label;
         invalidate();
+    }
+
+    public void setOrbState(String state) {
+        this.orbState = (state == null || state.isEmpty()) ? "SLEEPING" : state.toUpperCase(Locale.ROOT);
+        invalidate();
+    }
+
+    private int stateColor() {
+        if ("LISTENING".equals(orbState)) return 0xFF3AF5B2;
+        if ("THINKING".equals(orbState)) return 0xFFFFBD61;
+        if ("SPEAKING".equals(orbState)) return 0xFFFFA45A;
+        return 0xFF00D4FF; // SLEEPING
     }
 
     public void setVisualPrefs(int themeIdx, boolean autoOrbit, float glowLevel) {
@@ -241,6 +254,7 @@ public final class HoloCanvasView extends View {
     }
 
     public int getActiveAccent() {
+        if (!"SLEEPING".equals(orbState)) return stateColor();
         if (openTarget > 0.5f && selectedIdx >= 0 && selectedIdx < APPS.length) {
             return APPS[selectedIdx].accent;
         }
@@ -782,7 +796,9 @@ public final class HoloCanvasView extends View {
         int hot = mixColor(acc, 0xFFFFFFFF, 0.5f);
         int core = mixColor(acc, 0xFFFFFFFF, 0.88f);
         int ice = mixColor(0xFFD6ECF8, acc, 0.18f);
-        float R = r * (1f + 0.022f * (float) Math.sin(t * 2.4f) + 0.065f * orbPulse);
+        float pulseBoost = "SLEEPING".equals(orbState) ? 0.018f : "SPEAKING".equals(orbState) ? 0.055f : 0.036f;
+        float pulseSpd = "SLEEPING".equals(orbState) ? 2.0f : "SPEAKING".equals(orbState) ? 9.5f : 5.2f;
+        float R = r * (1f + pulseBoost * (float) Math.sin(t * pulseSpd) + 0.065f * orbPulse);
         float phase = (t % 16f) / 16f;
         float tilt = (float) Math.pow(Math.max(0.0, Math.sin((phase - 0.16) * Math.PI * 2.0)), 2.2)
                 * (openP > 0.5f ? 0.5f : 0.9f) * (1f - menuP);
@@ -873,9 +889,9 @@ public final class HoloCanvasView extends View {
         if (idleA > 0.02f) {
             drawText(c, 0f, R * 0.07f, "P.A.I.", Math.max(10f, R * 0.23f), dispFont,
                     withAlpha(0xFFF0FCFF, 0.96f * idleA), Paint.Align.CENTER, 0.1f);
-            if (R > 50f) {
-                drawText(c, 0f, R * 0.26f, "HOLD · DRAG", Math.max(6.2f, R * 0.08f), monoFont,
-                        withAlpha(hot, 0.85f * idleA), Paint.Align.CENTER, 0.1f);
+            if (R > 46f) {
+                drawText(c, 0f, R * 0.26f, orbState, Math.max(6.2f, R * 0.085f), monoFont,
+                        withAlpha(hot, 0.92f * idleA), Paint.Align.CENTER, 0.12f);
             }
         }
         if (menuP > 0.02f) {
