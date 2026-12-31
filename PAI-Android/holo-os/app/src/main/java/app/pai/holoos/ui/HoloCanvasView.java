@@ -467,7 +467,7 @@ public final class HoloCanvasView extends View {
         if (isLandscape) {
             windowRect.set(342f, 44f, curSW - 18f, curSH - 24f);
         } else {
-            windowRect.set(14f, 250f, curSW - 14f, 796f);
+            windowRect.set(14f, 250f, curSW - 14f, 748f);
         }
 
         float openP = easeInOutCubic(openProgress);

@@ -8,6 +8,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.Configuration;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -40,6 +41,7 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -89,6 +91,7 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     private static final int REQ_PERM_NOTIF = 84;
     private static final int REQ_PERM_AUDIO = 85;
     private static final long AWAKE_IDLE_MS = 15_000L;
+    private static final long HOLD_THRESHOLD_MS = 350L;
     private static final String[] WAKE_PHRASES = {
             "hey pai", "hey pi", "hey pie", "hey pay", "hey p a i", "hi pai", "ok pai", "pai wake up",
             "hey prosenjit", "hey prosonjit", "hey prasenjit", "hey prosanjit", "hi prosenjit"
@@ -137,6 +140,18 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     private boolean micListening = false;
     private String voiceState = "SLEEPING";
     private long awakeUntilMs = 0L;
+    private Button talkBtn;
+    private boolean talkHolding = false;
+    private boolean talkWasListening = false;
+    private boolean sleepAfterPtt = false;
+    private final Runnable talkHoldCheck = new Runnable() {
+        @Override
+        public void run() {
+            talkHolding = true;
+            ui.removeCallbacks(sleepTimeout);
+            updateTalkBtn();
+        }
+    };
     private final Runnable restartListen = new Runnable() {
         @Override
         public void run() {
@@ -194,6 +209,11 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         panelHost.addView(panelScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(panelHost, new FrameLayout.LayoutParams(0, 0));
+
+        talkBtn = createTalkButton();
+        root.addView(talkBtn);
+        positionTalkBtn(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
+        updateTalkBtn();
 
         setContentView(root);
 
@@ -280,10 +300,19 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        positionTalkBtn(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE);
+    }
+
+    @Override
     protected void onPause() {
         inForeground = false;
         ui.removeCallbacks(restartListen);
         ui.removeCallbacks(sleepTimeout);
+        ui.removeCallbacks(talkHoldCheck);
+        talkHolding = false;
+        sleepAfterPtt = false;
         stopListening();
         if (canvasView != null) canvasView.pauseLoop();
         super.onPause();
@@ -497,6 +526,100 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         if (best != null) engine.setVoice(best);
     }
 
+    private Button createTalkButton() {
+        Button b = btn("TALK · TAP / HOLD", 0xFF00D4FF, false);
+        b.setContentDescription("Talk to PAI. Tap to toggle listening or hold to talk.");
+        b.setPadding(dp(18), dp(4), dp(18), dp(4));
+        b.setOnTouchListener((v, ev) -> {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                talkHolding = false;
+                talkWasListening = "LISTENING".equals(voiceState);
+                sleepAfterPtt = false;
+                if ("SPEAKING".equals(voiceState) && tts != null) tts.stop();
+                if (!talkWasListening) {
+                    setVoiceState("LISTENING");
+                    ensureListening();
+                }
+                ui.removeCallbacks(talkHoldCheck);
+                ui.postDelayed(talkHoldCheck, HOLD_THRESHOLD_MS);
+                return true;
+            }
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                ui.removeCallbacks(talkHoldCheck);
+                boolean held = talkHolding;
+                talkHolding = false;
+                if (held) {
+                    if (act == MotionEvent.ACTION_UP && recognizer != null && micListening) {
+                        sleepAfterPtt = true;
+                        try {
+                            recognizer.stopListening();
+                        } catch (Exception e) {
+                            sleepAfterPtt = false;
+                            setVoiceState("SLEEPING");
+                            scheduleListen(450L);
+                        }
+                    } else {
+                        stopListening();
+                        setVoiceState("SLEEPING");
+                        scheduleListen(450L);
+                    }
+                    updateTalkBtn();
+                } else if (act == MotionEvent.ACTION_UP && talkWasListening) {
+                    stopListening();
+                    setVoiceState("SLEEPING");
+                    scheduleListen(500L);
+                } else {
+                    updateTalkBtn();
+                }
+                return true;
+            }
+            return false;
+        });
+        return b;
+    }
+
+    private void positionTalkBtn(boolean land) {
+        if (talkBtn == null) return;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(land ? 30 : 36));
+        if (land) {
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = dp(6);
+        } else {
+            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            lp.bottomMargin = dp(24);
+        }
+        talkBtn.setLayoutParams(lp);
+    }
+
+    private void updateTalkBtn() {
+        if (talkBtn == null) return;
+        int col = 0xFF00D4FF;
+        String lbl = "TALK · TAP / HOLD";
+        boolean active = false;
+        if (talkHolding) {
+            col = 0xFF3AF5B2;
+            lbl = "RELEASE TO SEND";
+            active = true;
+        } else if ("LISTENING".equals(voiceState)) {
+            col = 0xFF3AF5B2;
+            lbl = "LISTENING · TAP STOP";
+            active = true;
+        } else if ("THINKING".equals(voiceState)) {
+            col = 0xFFFFBD61;
+            lbl = "THINKING…";
+            active = true;
+        } else if ("SPEAKING".equals(voiceState)) {
+            col = 0xFFFFA45A;
+            lbl = "SPEAKING · TAP STOP";
+            active = true;
+        }
+        talkBtn.setText(lbl);
+        talkBtn.setTextColor(active ? 0xFFF2FCFF : 0xFFD0ECFF);
+        talkBtn.setBackground(box(alphaCol(col, active ? 110 : 48), alphaCol(col, active ? 235 : 165), 18));
+    }
+
     private void setVoiceState(String state) {
         voiceState = state;
         if (canvasView != null) canvasView.setOrbState(state);
@@ -507,6 +630,7 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         } else {
             ui.removeCallbacks(sleepTimeout);
         }
+        updateTalkBtn();
         if ("pai".equals(currentApp)) rebuildPanel();
     }
 
@@ -539,13 +663,20 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
             @Override public void onEvent(int eventType, Bundle params) {}
             @Override public void onError(int error) {
                 micListening = false;
+                if (sleepAfterPtt) {
+                    sleepAfterPtt = false;
+                    setVoiceState("SLEEPING");
+                }
                 long delay = (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) ? 2200L : 700L;
                 scheduleListen(delay);
             }
             @Override public void onResults(Bundle results) {
                 micListening = false;
+                boolean ptt = sleepAfterPtt;
+                sleepAfterPtt = false;
                 ArrayList<String> list = results == null ? null : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 if (list != null && !list.isEmpty()) handleHeardSpeech(list.get(0));
+                else if (ptt) setVoiceState("SLEEPING");
                 scheduleListen(450L);
             }
         });
@@ -686,7 +817,7 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         hdr.addView(topBtns, tlp);
         panelBody.addView(hdr);
 
-        // Text fallback input (voice is hands-free: say "Hey PAI" or "Hey Prosenjit" — no mic button)
+        // Text input (voice works via wake word or the pinned TALK tap/hold pill)
         LinearLayout comp = card(acc);
         final EditText askIn = input("Type or say 'Hey PAI'…", acc);
         comp.addView(askIn);
