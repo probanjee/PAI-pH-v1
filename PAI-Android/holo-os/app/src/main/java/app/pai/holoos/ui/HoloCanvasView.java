@@ -78,8 +78,13 @@ public final class HoloCanvasView extends View {
         }
     }
 
-    public static final float SW = 390f;
-    public static final float SH = 844f;
+    public static final float SW_PORT = 390f;
+    public static final float SH_PORT = 844f;
+    public static final float SW_LAND = 844f;
+    public static final float SH_LAND = 390f;
+    private float curSW = SW_PORT;
+    private float curSH = SH_PORT;
+    private boolean isLandscape = false;
     private static final float ORB_HOLD_SEC = 0.14f;
     private static final float ORB_OPEN_DRAG_PX = 10f;
     private static final float ORB_SELECT_MIN_PX = 22f;
@@ -88,16 +93,17 @@ public final class HoloCanvasView extends View {
     public static final String[] THEME_NAMES = {"CYAN", "EMERALD", "AMBER", "VIOLET"};
 
     public final AppDef[] APPS = {
-            new AppDef("brief", "01", "BRIEF", "Intel & Morning Brief", 0xFF00D4FF, "DASHBOARD"),
-            new AppDef("weather", "02", "WEATHER", "GPS & Disaster Alerts", 0xFF3AF5B2, "OPEN-METEO"),
-            new AppDef("search", "03", "SEARCH", "General · News · Deep", 0xFF5AE8FF, "WEB ENGINE"),
-            new AppDef("msg", "04", "MSG", "WhatsApp & Telegram", 0xFF38F5B2, "MESSAGING"),
-            new AppDef("images", "05", "IMAGES", "PAI HoloStudio & Gallery", 0xFF9E82FF, "ARTIFACTS"),
-            new AppDef("apps", "06", "APPS", "All Android Apps", 0xFFFFBD61, "LAUNCHER"),
-            new AppDef("calls", "07", "CALLS", "Pickup · Call · Vapi AI", 0xFFFFA45A, "TELECOM"),
-            new AppDef("tasks", "08", "TASKS", "Timed Reminders", 0xFFFFD166, "ALARMS"),
-            new AppDef("pc", "09", "PC", "Desktop · Power · Media", 0xFFFF6E9C, "BRIDGE"),
-            new AppDef("tools", "10", "TOOLS", "Flights & LeetCode", 0xFF72B5FF, "UTILITIES"),
+            new AppDef("pai", "01", "PAI", "Main AI Engine", 0xFF00D4FF, "CORE AI"),
+            new AppDef("brief", "02", "BRIEF", "Intel & Morning Brief", 0xFF5AE8FF, "DASHBOARD"),
+            new AppDef("weather", "03", "WEATHER", "GPS & Disaster Alerts", 0xFF3AF5B2, "OPEN-METEO"),
+            new AppDef("search", "04", "SEARCH", "General · News · Deep", 0xFF47C9FF, "WEB ENGINE"),
+            new AppDef("msg", "05", "MSG", "WhatsApp & Telegram", 0xFF38F5B2, "MESSAGING"),
+            new AppDef("images", "06", "IMAGES", "PAI HoloStudio & Gallery", 0xFF9E82FF, "ARTIFACTS"),
+            new AppDef("apps", "07", "APPS", "All Android Apps", 0xFFFFBD61, "LAUNCHER"),
+            new AppDef("calls", "08", "CALLS", "Pickup · Call · Vapi AI", 0xFFFFA45A, "TELECOM"),
+            new AppDef("tasks", "09", "TASKS", "Timed Reminders", 0xFFFFD166, "ALARMS"),
+            new AppDef("pc", "10", "PC", "Desktop · Update · Power", 0xFFFF6E9C, "BRIDGE"),
+            new AppDef("tools", "11", "TOOLS", "Flights & LeetCode", 0xFF72B5FF, "UTILITIES"),
     };
 
     private final OrbAct[] ORB_ACTS = {
@@ -134,7 +140,7 @@ public final class HoloCanvasView extends View {
     private final RectF connectPillHit = new RectF();
     private final RectF windowRect = new RectF();
     private final RectF homeBarHit = new RectF();
-    private float orbHitX = SW * 0.5f, orbHitY = 398f, orbHitR = 96f;
+    private float orbHitX = SW_PORT * 0.5f, orbHitY = 398f, orbHitR = 96f;
 
     private boolean running = false;
     private long lastFrameNs = 0L;
@@ -187,9 +193,9 @@ public final class HoloCanvasView extends View {
             partBr[i] = 0.35f + rng.nextFloat() * 0.58f;
         }
         for (int i = 0; i < moteX.length; i++) {
-            moteX[i] = rng.nextFloat() * SW;
-            moteY[i] = rng.nextFloat() * SH;
-            moteSpd[i] = 4f + rng.nextFloat() * 10f;
+            moteX[i] = rng.nextFloat();
+            moteY[i] = rng.nextFloat();
+            moteSpd[i] = 0.008f + rng.nextFloat() * 0.016f;
             moteA[i] = 0.14f + rng.nextFloat() * 0.38f;
         }
     }
@@ -398,15 +404,19 @@ public final class HoloCanvasView extends View {
         step(dt);
 
         float vw = getWidth(), vh = getHeight();
+        isLandscape = vw > vh;
+        curSW = isLandscape ? SW_LAND : SW_PORT;
+        curSH = isLandscape ? SH_LAND : SH_PORT;
+
         paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(0, 0, 0, vh,
+        paint.setShader(new LinearGradient(0, 0, isLandscape ? vw : 0, isLandscape ? 0 : vh,
                 new int[]{0xFF02060E, 0xFF040C18, 0xFF02040A}, null, Shader.TileMode.CLAMP));
         c.drawRect(0, 0, vw, vh, paint);
         paint.setShader(null);
 
-        vScale = Math.min(vw / SW, vh / SH);
-        vOffX = (vw - SW * vScale) * 0.5f;
-        vOffY = (vh - SH * vScale) * 0.5f;
+        vScale = Math.min(vw / curSW, vh / curSH);
+        vOffX = (vw - curSW * vScale) * 0.5f;
+        vOffY = (vh - curSH * vScale) * 0.5f;
 
         c.save();
         c.translate(vOffX, vOffY);
@@ -440,26 +450,43 @@ public final class HoloCanvasView extends View {
     private void renderLogical(Canvas c) {
         iconHits.clear();
         closeHit.setEmpty();
-        windowRect.set(14f, 250f, SW - 14f, 796f);
+        if (isLandscape) {
+            windowRect.set(342f, 44f, curSW - 18f, curSH - 24f);
+        } else {
+            windowRect.set(14f, 250f, curSW - 14f, 796f);
+        }
 
         float openP = easeInOutCubic(openProgress);
         float menuP = easeOutCubic(orbMenuOpen);
 
-        drawBackdrop(c, openP);
-
-        float orbCx = SW * 0.5f;
-        float orbCy = lerp(398f, 128f, openP);
-        float baseOrbR = lerp(84f, 40f, openP);
-        float orbR = lerp(baseOrbR, lerp(106f, 86f, openP), menuP);
+        float orbCx, orbCy, baseOrbR, orbR;
+        float carCx, carCy, carRx, carRy, iconBaseR;
+        if (isLandscape) {
+            orbCx = lerp(curSW * 0.5f, 168f, openP);
+            orbCy = lerp(202f, 206f, openP);
+            baseOrbR = lerp(74f, 52f, openP);
+            orbR = lerp(baseOrbR, lerp(96f, 88f, openP), menuP);
+            carCx = orbCx;
+            carCy = orbCy + lerp(8f, 6f, openP);
+            carRx = lerp(262f, 124f, openP);
+            carRy = lerp(104f, 108f, openP);
+            iconBaseR = lerp(20f, 14f, openP);
+        } else {
+            orbCx = curSW * 0.5f;
+            orbCy = lerp(398f, 128f, openP);
+            baseOrbR = lerp(84f, 40f, openP);
+            orbR = lerp(baseOrbR, lerp(106f, 86f, openP), menuP);
+            carCx = curSW * 0.5f;
+            carCy = lerp(412f, 204f, openP);
+            carRx = lerp(148f, 152f, openP);
+            carRy = lerp(136f, 20f, openP);
+            iconBaseR = lerp(20f, 12.5f, openP);
+        }
         orbHitX = orbCx;
         orbHitY = orbCy;
         orbHitR = baseOrbR + 12f;
 
-        float carCx = SW * 0.5f;
-        float carCy = lerp(412f, 204f, openP);
-        float carRx = lerp(148f, 152f, openP);
-        float carRy = lerp(136f, 20f, openP);
-        float iconBaseR = lerp(22f, 13f, openP);
+        drawBackdrop(c, orbCx, orbCy, openP);
 
         int n = APPS.length;
         float step = (float) (Math.PI * 2.0 / n);
@@ -524,13 +551,12 @@ public final class HoloCanvasView extends View {
         drawGestureNav(c, openP);
     }
 
-    private void drawBackdrop(Canvas c, float openP) {
-        float cx = SW * 0.5f, cy = lerp(398f, 128f, openP);
+    private void drawBackdrop(Canvas c, float cx, float cy, float openP) {
         paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new RadialGradient(cx, cy, lerp(255f, 185f, openP),
+        paint.setShader(new RadialGradient(cx, cy, lerp(isLandscape ? 320f : 255f, 210f, openP),
                 new int[]{withAlpha(orbColor, 0.22f * glowLevel), withAlpha(orbColor, 0.07f * glowLevel), 0},
                 new float[]{0f, 0.36f, 1f}, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, SW, SH, paint);
+        c.drawRect(0, 0, curSW, curSH, paint);
         paint.setShader(null);
 
         paint.setStyle(Paint.Style.STROKE);
@@ -542,17 +568,18 @@ public final class HoloCanvasView extends View {
 
         paint.setStyle(Paint.Style.FILL);
         for (int i = 0; i < moteX.length; i++) {
-            float yy = (moteY[i] - t * moteSpd[i]) % SH;
-            if (yy < 0) yy += SH;
-            float tw = 0.55f + 0.45f * (float) Math.sin(t * 1.8f + moteX[i]);
+            float xx = moteX[i] * curSW;
+            float yy = ((moteY[i] - t * moteSpd[i]) % 1.0f);
+            if (yy < 0) yy += 1.0f;
+            float tw = 0.55f + 0.45f * (float) Math.sin(t * 1.8f + xx);
             paint.setColor(withAlpha(mixColor(orbColor, 0xFFE8F8FF, 0.5f), moteA[i] * tw * 0.5f));
-            c.drawCircle(moteX[i], yy, 1.05f, paint);
+            c.drawCircle(xx, yy * curSH, 1.05f, paint);
         }
     }
 
     private void drawConnectPill(Canvas c, float openP) {
-        float y = lerp(42f, 26f, openP);
-        connectPillHit.set(SW - 140f, y, SW - 14f, y + 26f);
+        float y = isLandscape ? 12f : lerp(42f, 26f, openP);
+        connectPillHit.set(curSW - 140f, y, curSW - 14f, y + 26f);
         int col = desktopLinked ? 0xFF3AF5B2 : orbColor;
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(withAlpha(0xFF071628, 0.84f));
@@ -646,7 +673,20 @@ public final class HoloCanvasView extends View {
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
         tmpPath.reset();
-        if ("brief".equals(id)) {
+        if ("pai".equals(id)) {
+            tmpPath.moveTo(0f, -s * 0.92f);
+            tmpPath.lineTo(s * 0.28f, -s * 0.28f);
+            tmpPath.lineTo(s * 0.92f, 0f);
+            tmpPath.lineTo(s * 0.28f, s * 0.28f);
+            tmpPath.lineTo(0f, s * 0.92f);
+            tmpPath.lineTo(-s * 0.28f, s * 0.28f);
+            tmpPath.lineTo(-s * 0.92f, 0f);
+            tmpPath.lineTo(-s * 0.28f, -s * 0.28f);
+            tmpPath.close();
+            c.drawPath(tmpPath, paint);
+            paint.setStyle(Paint.Style.FILL);
+            c.drawCircle(0, 0, s * 0.22f, paint);
+        } else if ("brief".equals(id)) {
             tmpRect.set(-s * 0.88f, -s * 0.72f, s * 0.88f, s * 0.72f);
             c.drawRoundRect(tmpRect, s * 0.18f, s * 0.18f, paint);
             c.drawLine(-s * 0.52f, -s * 0.25f, s * 0.52f, -s * 0.25f, paint);
@@ -987,14 +1027,25 @@ public final class HoloCanvasView extends View {
     }
 
     private void drawHomeOverlays(Canvas c, float alpha) {
-        drawText(c, SW * 0.5f, 108f, "P.A.I. OS", 20f, dispFont,
+        if (isLandscape) {
+            drawText(c, curSW * 0.5f, 38f, "P.A.I. OS", 17f, dispFont,
+                    withAlpha(0xFFEBF8FF, 0.95f * alpha), Paint.Align.CENTER, 0.22f);
+            drawText(c, curSW * 0.5f, 54f, desktopLinked ? "DESKTOP PAI LINKED" : "STANDALONE ANDROID ENGINE",
+                    8f, monoFont, withAlpha(desktopLinked ? 0xFF3AF5B2 : orbColor, 0.84f * alpha),
+                    Paint.Align.CENTER, 0.14f);
+            AppDef foc = APPS[focusIdx];
+            drawText(c, curSW * 0.5f, curSH - 34f, "SLOT " + foc.code + " · " + foc.label + " — " + foc.subtitle,
+                    9.5f, monoFont, withAlpha(foc.accent, 0.92f * alpha), Paint.Align.CENTER, 0.1f);
+            return;
+        }
+        drawText(c, curSW * 0.5f, 108f, "P.A.I. OS", 20f, dispFont,
                 withAlpha(0xFFEBF8FF, 0.95f * alpha), Paint.Align.CENTER, 0.22f);
-        drawText(c, SW * 0.5f, 128f, desktopLinked ? "DESKTOP PAI LINKED" : "STANDALONE ANDROID MODE",
+        drawText(c, curSW * 0.5f, 128f, desktopLinked ? "DESKTOP PAI LINKED" : "STANDALONE ANDROID MODE",
                 8.8f, monoFont, withAlpha(desktopLinked ? 0xFF3AF5B2 : orbColor, 0.84f * alpha),
                 Paint.Align.CENTER, 0.14f);
 
         AppDef foc = APPS[focusIdx];
-        tmpRect.set(28f, 624f, SW - 28f, 712f);
+        tmpRect.set(28f, 624f, curSW - 28f, 712f);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(withAlpha(0xFF07101E, 0.72f * alpha));
         c.drawRoundRect(tmpRect, 18f, 18f, paint);
@@ -1002,40 +1053,54 @@ public final class HoloCanvasView extends View {
         paint.setStrokeWidth(1f);
         paint.setColor(withAlpha(foc.accent, 0.5f * alpha));
         c.drawRoundRect(tmpRect, 18f, 18f, paint);
-        drawText(c, SW * 0.5f, tmpRect.top + 24f, "SLOT " + foc.code + " // " + foc.tag,
+        drawText(c, curSW * 0.5f, tmpRect.top + 24f, "SLOT " + foc.code + " // " + foc.tag,
                 8.6f, monoFont, withAlpha(foc.accent, 0.92f * alpha), Paint.Align.CENTER, 0.16f);
-        drawText(c, SW * 0.5f, tmpRect.top + 50f, foc.label,
+        drawText(c, curSW * 0.5f, tmpRect.top + 50f, foc.label,
                 19f, dispFont, withAlpha(0xFFF2FBFF, 0.96f * alpha), Paint.Align.CENTER, 0.16f);
-        drawText(c, SW * 0.5f, tmpRect.top + 70f, foc.subtitle + " · Tap icon to open",
+        drawText(c, curSW * 0.5f, tmpRect.top + 70f, foc.subtitle + " · Tap icon to open",
                 11f, sansFont, withAlpha(0xFFA6C4DE, 0.85f * alpha), Paint.Align.CENTER, 0.02f);
 
-        drawText(c, SW * 0.5f, 746f, "HOLD & DRAG ORB · SWIPE CAROUSEL",
+        drawText(c, curSW * 0.5f, 746f, "HOLD & DRAG ORB · SWIPE CAROUSEL",
                 8f, monoFont, withAlpha(0xFF8EB4D2, 0.65f * alpha), Paint.Align.CENTER, 0.1f);
     }
 
     private void drawTether(Canvas c, float orbCx, float orbCy, float orbR, float ix, float iy) {
         int acc = APPS[lastAppIdx].accent;
         float tp = easeOutCubic(openProgress);
-        float topY = lerp(orbCy + orbR + 14f, windowRect.top, tp);
         paint.setXfermode(addMode);
         tmpPath.reset();
-        tmpPath.moveTo(orbCx - 22f, orbCy + orbR * 0.65f);
-        tmpPath.lineTo(orbCx + 22f, orbCy + orbR * 0.65f);
-        tmpPath.lineTo(SW - 24f, topY + 18f);
-        tmpPath.lineTo(24f, topY + 18f);
-        tmpPath.close();
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(0, orbCy + orbR * 0.6f, 0, topY + 18f,
-                withAlpha(acc, 0.22f * tp * glowLevel), withAlpha(acc, 0.015f * tp), Shader.TileMode.CLAMP));
-        c.drawPath(tmpPath, paint);
-        paint.setShader(null);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(0.9f);
-        paint.setColor(withAlpha(acc, 0.42f * tp));
-        paint.setPathEffect(new DashPathEffect(new float[]{2f, 4f}, 0));
-        c.drawLine(ix, iy + 12f, 38f, topY, paint);
-        c.drawLine(ix, iy + 12f, SW - 38f, topY, paint);
-        paint.setPathEffect(null);
+        if (isLandscape) {
+            float rx = lerp(orbCx + orbR + 12f, windowRect.left, tp);
+            tmpPath.moveTo(orbCx + orbR * 0.65f, orbCy - 24f);
+            tmpPath.lineTo(orbCx + orbR * 0.65f, orbCy + 24f);
+            tmpPath.lineTo(rx + 18f, windowRect.bottom - 22f);
+            tmpPath.lineTo(rx + 18f, windowRect.top + 22f);
+            tmpPath.close();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new LinearGradient(orbCx + orbR * 0.6f, 0, rx + 18f, 0,
+                    withAlpha(acc, 0.22f * tp * glowLevel), withAlpha(acc, 0.015f * tp), Shader.TileMode.CLAMP));
+            c.drawPath(tmpPath, paint);
+            paint.setShader(null);
+        } else {
+            float topY = lerp(orbCy + orbR + 14f, windowRect.top, tp);
+            tmpPath.moveTo(orbCx - 22f, orbCy + orbR * 0.65f);
+            tmpPath.lineTo(orbCx + 22f, orbCy + orbR * 0.65f);
+            tmpPath.lineTo(curSW - 24f, topY + 18f);
+            tmpPath.lineTo(24f, topY + 18f);
+            tmpPath.close();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new LinearGradient(0, orbCy + orbR * 0.6f, 0, topY + 18f,
+                    withAlpha(acc, 0.22f * tp * glowLevel), withAlpha(acc, 0.015f * tp), Shader.TileMode.CLAMP));
+            c.drawPath(tmpPath, paint);
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(0.9f);
+            paint.setColor(withAlpha(acc, 0.42f * tp));
+            paint.setPathEffect(new DashPathEffect(new float[]{2f, 4f}, 0));
+            c.drawLine(ix, iy + 12f, 38f, topY, paint);
+            c.drawLine(ix, iy + 12f, curSW - 38f, topY, paint);
+            paint.setPathEffect(null);
+        }
         paint.setXfermode(null);
     }
 
@@ -1122,13 +1187,15 @@ public final class HoloCanvasView extends View {
     }
 
     private void drawGestureNav(Canvas c, float openP) {
-        homeBarHit.set(SW * 0.5f - 95f, 800f, SW * 0.5f + 95f, 842f);
+        float barCx = isLandscape ? 168f : curSW * 0.5f;
+        float barY = isLandscape ? (curSH - 16f) : 822f;
+        homeBarHit.set(barCx - 85f, barY - 18f, barCx + 85f, barY + 20f);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(withAlpha(mixColor(orbColor, 0xFFEBF8FF, 0.72f), 0.78f));
-        tmpRect.set(SW * 0.5f - 62f, 822f, SW * 0.5f + 62f, 826.5f);
+        tmpRect.set(barCx - 58f, barY, barCx + 58f, barY + 4.5f);
         c.drawRoundRect(tmpRect, 2.2f, 2.2f, paint);
         if (openP > 0.35f) {
-            drawText(c, SW * 0.5f, 813f, "HOME", 7f, monoFont,
+            drawText(c, barCx, barY - 8f, "HOME", 7f, monoFont,
                     withAlpha(0xFFA0C2DC, 0.65f * openP), Paint.Align.CENTER, 0.14f);
         }
     }

@@ -784,6 +784,69 @@ def mount_mobile_api(app: "FastAPI", auth_fn: Callable[["Request"], bool], serve
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
+    @app.post("/api/mobile/chat")
+    async def mobile_chat(req: Request):
+        """Main PAI Engine proxy using desktop PAI's real Gemini ladder, persona & memory."""
+        if not auth_fn(req):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        body = await req.json()
+        message = str(body.get("message") or "").strip()
+        history = body.get("history") if isinstance(body.get("history"), list) else []
+        device_ctx = str(body.get("device_context") or "").strip()
+        if not message:
+            return JSONResponse({"ok": False, "error": "Message required."}, status_code=400)
+
+        def _run() -> dict[str, Any]:
+            from core import gemini
+            from memory.memory_manager import format_memory_for_prompt, load_memory
+
+            mem_text = ""
+            try:
+                mem_text = format_memory_for_prompt(load_memory()) or ""
+            except Exception:
+                pass
+            turns_txt = []
+            for turn in history[-10:]:
+                if isinstance(turn, dict):
+                    role = str(turn.get("role") or "user").upper()
+                    txt_val = str(turn.get("text") or "").strip()[:400]
+                    if txt_val:
+                        turns_txt.append(f"{role}: {txt_val}")
+            sys_prompt = (
+                "You are PAI (Practical Assistant Inside, also known as Prosenjit), created by Prosun Banerjee (probanjee), "
+                "running in compact Android OS mode. Speak like a calm, experienced operator: concrete, direct, concise, "
+                "no fluff or filler, match the user's language. "
+                "If the user wants an immediate phone/desktop action, include ONE optional single-line tag at the very end:\n"
+                "  [[ACTION:weather|city]]\n"
+                "  [[ACTION:search|query|general_or_news_or_deep]]\n"
+                "  [[ACTION:open_app|app_name]]\n"
+                "  [[ACTION:reminder|text|minutes]]\n"
+                "  [[ACTION:flights|ORIGIN|DEST|YYYY-MM-DD]]\n"
+                "  [[ACTION:leetcode|query_or_daily]]\n"
+                "  [[ACTION:media|play_pause_or_next_or_prev_or_vol_up_or_vol_down_or_mute]]\n"
+                "  [[ACTION:image|prompt]]\n"
+                "  [[ACTION:memory|key|value]]\n"
+                "  [[ACTION:message|whatsapp_or_telegram|receiver|text]]\n"
+                "  [[ACTION:brief]]\n"
+                "Do NOT claim you placed a call, sent a message, or shut down the PC; those always require user confirmation."
+            )
+            prompt_parts = [sys_prompt]
+            if mem_text:
+                prompt_parts.append(f"[USER MEMORY]\n{mem_text[:1200]}")
+            if device_ctx:
+                prompt_parts.append(f"[LIVE ANDROID CONTEXT]\n{device_ctx[:500]}")
+            if turns_txt:
+                prompt_parts.append("[RECENT CHAT]\n" + "\n".join(turns_txt))
+            prompt_parts.append(f"USER: {message}\nPAI:")
+            full_prompt = "\n\n".join(prompt_parts)
+            reply = gemini.text(full_prompt, tier=gemini.SMART).strip()
+            return {"ok": True, "reply": reply, "engine": "desktop-gemini"}
+
+        try:
+            return JSONResponse(await asyncio.to_thread(_run))
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
     @app.post("/api/mobile/call")
     async def mobile_call(req: Request):
         if not auth_fn(req):

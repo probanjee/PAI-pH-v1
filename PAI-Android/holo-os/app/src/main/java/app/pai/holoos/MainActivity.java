@@ -71,6 +71,7 @@ import app.pai.holoos.core.AlertReceiver;
 import app.pai.holoos.core.AppUpdater;
 import app.pai.holoos.core.DesktopBridge;
 import app.pai.holoos.core.LocalStore;
+import app.pai.holoos.core.PaiEngine;
 import app.pai.holoos.ui.HoloCanvasView;
 
 /**
@@ -119,6 +120,8 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     private AppUpdater.UpdateInfo pendingUpdate = null;
     private String updateStatus = "Check PC (Wi-Fi) or GitHub for latest APK";
     private boolean updateBusy = false;
+    private boolean paiThinking = false;
+    private boolean speakReplies = true;
 
     private static final class AppEntry {
         final String label;
@@ -435,7 +438,8 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     private void rebuildPanel() {
         panelBody.removeAllViews();
         int acc = currentAccent;
-        if ("brief".equals(currentApp)) buildBriefView(acc);
+        if ("pai".equals(currentApp)) buildPaiView(acc);
+        else if ("brief".equals(currentApp)) buildBriefView(acc);
         else if ("weather".equals(currentApp)) buildWeatherView(acc);
         else if ("search".equals(currentApp)) buildSearchView(acc);
         else if ("msg".equals(currentApp)) buildMsgView(acc);
@@ -446,6 +450,328 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
         else if ("pc".equals(currentApp)) buildPcView(acc);
         else if ("tools".equals(currentApp)) buildToolsView(acc);
         panelScroll.scrollTo(0, 0);
+    }
+
+    // ── 0. PAI (Main AI Engine: Desktop Gemini / On-Device Gemini / Local) ───
+    private void buildPaiView(final int acc) {
+        String engineLabel = store.isDesktopLinked() ? "DESKTOP PAI"
+                : (!store.getString("gemini_api_key", "").isEmpty() ? "GEMINI ON-DEVICE" : "LOCAL TOOLS");
+        int badgeCol = store.isDesktopLinked() ? 0xFF3AF5B2
+                : (!store.getString("gemini_api_key", "").isEmpty() ? acc : 0xFFFFBD61);
+
+        LinearLayout hdr = card(badgeCol);
+        hdr.addView(txt("ENGINE: " + engineLabel + (paiThinking ? "  ·  THINKING…" : "  ·  READY"),
+                9.2f, badgeCol, true, true));
+        LinearLayout topBtns = row();
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(5);
+        Button keyBtn = btn("API KEY", acc, !store.getString("gemini_api_key", "").isEmpty());
+        keyBtn.setOnClickListener(v -> showGeminiKeyDialog());
+        Button spkBtn = btn(speakReplies ? "SPEAK: ON" : "SPEAK: OFF", 0xFF3AF5B2, speakReplies);
+        spkBtn.setOnClickListener(v -> {
+            speakReplies = !speakReplies;
+            if (!speakReplies && tts != null) tts.stop();
+            rebuildPanel();
+        });
+        Button clrBtn = btn("CLEAR", 0xFFFF6E9C, false);
+        clrBtn.setOnClickListener(v -> {
+            store.putArray("pai_chat", new JSONArray());
+            rebuildPanel();
+        });
+        topBtns.addView(keyBtn, lpWeight(1f, 4));
+        topBtns.addView(spkBtn, lpWeight(1.1f, 4));
+        topBtns.addView(clrBtn, lpWeight(0.8f, 0));
+        hdr.addView(topBtns, tlp);
+        panelBody.addView(hdr);
+
+        // Input & Voice bar right at top so keyboard never hides it in landscape or portrait
+        LinearLayout comp = card(acc);
+        final EditText askIn = input("Ask PAI anything or give a command…", acc);
+        comp.addView(askIn);
+        LinearLayout cBtns = row();
+        Button sendBtn = btn(paiThinking ? "…" : "SEND", acc, true);
+        sendBtn.setEnabled(!paiThinking);
+        sendBtn.setOnClickListener(v -> {
+            String q = askIn.getText().toString().trim();
+            if (!q.isEmpty()) {
+                askIn.setText("");
+                askPaiEngine(q);
+            }
+        });
+        Button micBtn = btn("MIC", 0xFF5AE8FF, false);
+        micBtn.setOnClickListener(v -> startVoiceInput());
+        cBtns.addView(sendBtn, lpWeight(1.4f, 6));
+        cBtns.addView(micBtn, lpWeight(0.8f, 0));
+        comp.addView(cBtns, tlp);
+        panelBody.addView(comp);
+
+        JSONArray chat = store.getArray("pai_chat");
+        if (chat.length() == 0) {
+            LinearLayout welcome = card(acc);
+            welcome.addView(txt("PAI Compact Engine Online", 12.5f, 0xFFF2FBFF, true, false));
+            welcome.addView(txt("Connect Desktop PAI (zero key needed) or tap API KEY to run Gemini directly on this phone with 12 live tools:\n"
+                    + "• Open any Android app  • Live GPS weather\n"
+                    + "• Web search & news     • Timed reminders\n"
+                    + "• Flights & LeetCode    • WhatsApp / Telegram drafts\n"
+                    + "• Media & PC HoloImages • Persistent memory",
+                    10.2f, 0xFFB0CBE3, false, false));
+            panelBody.addView(welcome);
+        } else {
+            // Show newest turns first below input bar for instant mobile reading
+            for (int i = chat.length() - 1; i >= Math.max(0, chat.length() - 20); i--) {
+                JSONObject m = chat.optJSONObject(i);
+                if (m == null) continue;
+                boolean isUser = "user".equalsIgnoreCase(m.optString("role"));
+                LinearLayout b = card(isUser ? 0xFF5AE8FF : badgeCol);
+                String meta = isUser ? "YOU" : ("PAI · " + m.optString("engine", "ENGINE"));
+                b.addView(txt(meta, 8.2f, isUser ? 0xFF5AE8FF : badgeCol, true, true));
+                b.addView(txt(m.optString("text", ""), 11.4f, 0xFFEEF8FF, false, false));
+                String tools = m.optString("tools", "");
+                if (!tools.isEmpty()) {
+                    b.addView(txt("TOOLS: " + tools, 8.2f, 0xFFFFBD61, false, true));
+                }
+                panelBody.addView(b);
+            }
+        }
+    }
+
+    private void showGeminiKeyDialog() {
+        LinearLayout box = col();
+        box.setPadding(dp(20), dp(10), dp(20), dp(4));
+        final EditText keyIn = new EditText(this);
+        keyIn.setHint("Paste Gemini API key (stored only on this phone)");
+        keyIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyIn.setText(store.getString("gemini_api_key", ""));
+        box.addView(keyIn);
+        new AlertDialog.Builder(this)
+                .setTitle("On-Device Gemini API Key")
+                .setMessage("Optional when connected to Desktop PAI (Desktop uses its own key). When standalone, this enables PAI's full Gemini tool-calling engine directly on Android.")
+                .setView(box)
+                .setNeutralButton("Clear Key", (d, w) -> {
+                    store.putString("gemini_api_key", "");
+                    toast("API key cleared.");
+                    if ("pai".equals(currentApp)) rebuildPanel();
+                })
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (d, w) -> {
+                    store.putString("gemini_api_key", keyIn.getText().toString().trim());
+                    toast("Gemini key saved privately on device.");
+                    if ("pai".equals(currentApp)) rebuildPanel();
+                }).show();
+    }
+
+    private void appendChat(String role, String text, String engine, String tools) {
+        JSONArray chat = store.getArray("pai_chat");
+        try {
+            JSONObject o = new JSONObject();
+            o.put("role", role);
+            o.put("text", text);
+            o.put("engine", engine == null ? "" : engine);
+            o.put("tools", tools == null ? "" : tools);
+            chat.put(o);
+            while (chat.length() > 40) {
+                JSONArray trimmed = new JSONArray();
+                for (int i = 1; i < chat.length(); i++) trimmed.put(chat.opt(i));
+                chat = trimmed;
+            }
+            store.putArray("pai_chat", chat);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String buildDeviceContext() {
+        return "Battery=" + readBatteryPct() + "%, RAM_used=" + readRamPct()
+                + "%, Device=" + Build.MANUFACTURER + " " + Build.MODEL
+                + ", Android=" + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"
+                + ", CallState=" + readCallState()
+                + ", AppsLinked=" + installedApps.size()
+                + ", DesktopLinked=" + store.isDesktopLinked();
+    }
+
+    private void askPaiEngine(final String raw) {
+        if (raw == null || raw.trim().isEmpty()) return;
+        appendChat("user", raw, "", "");
+        paiThinking = true;
+        if (!"pai".equals(currentApp)) canvasView.openAppById("pai");
+        else rebuildPanel();
+
+        final JSONArray histSnapshot = store.getArray("pai_chat");
+        final String ctx = buildDeviceContext();
+        bg.execute(() -> {
+            try {
+                final PaiEngine.EngineReply rep = PaiEngine.ask(
+                        store, bridge, raw, histSnapshot, ctx, new PaiEngine.ToolExecutor() {
+                            @Override
+                            public String execute(String toolName, JSONObject args) {
+                                return executeEngineTool(toolName, args);
+                            }
+                        });
+                ui.post(() -> {
+                    paiThinking = false;
+                    appendChat("pai", rep.text, rep.engineTag, rep.toolsUsed);
+                    if (speakReplies) speak(rep.text);
+                    if ("pai".equals(currentApp)) rebuildPanel();
+                });
+            } catch (Exception e) {
+                final String msg = e.getMessage() == null ? "" : e.getMessage();
+                ui.post(() -> {
+                    paiThinking = false;
+                    if ("NO_KEY".equals(msg)) {
+                        String fallback = runLocalFallbackTool(raw);
+                        appendChat("pai", fallback, "LOCAL", "");
+                        if (speakReplies) speak(fallback);
+                    } else {
+                        appendChat("pai", "Engine error: " + msg, "ERROR", "");
+                    }
+                    if ("pai".equals(currentApp)) rebuildPanel();
+                });
+            }
+        });
+    }
+
+    private String executeEngineTool(String toolName, JSONObject args) {
+        try {
+            if ("open_android_app".equals(toolName)) {
+                final String target = args.optString("app_name", "").toLowerCase(Locale.ROOT).trim();
+                for (final AppEntry ae : installedApps) {
+                    if (ae.label.toLowerCase(Locale.ROOT).contains(target)) {
+                        ui.post(() -> launchPackage(ae.pkg, ae.label));
+                        return "Opened " + ae.label;
+                    }
+                }
+                return "App not found: " + target;
+            }
+            if ("get_weather".equals(toolName)) {
+                String city = args.optString("city", "").trim();
+                JSONObject w = city.isEmpty()
+                        ? NetServices.fetchWeather(null, null, "New Delhi")
+                        : NetServices.fetchWeather(null, null, city);
+                lastWeather = w;
+                JSONObject cur = w.optJSONObject("current");
+                JSONArray al = w.optJSONArray("alerts");
+                String aTxt = (al != null && al.length() > 0) ? (" | Alerts: " + al.optString(0)) : "";
+                return w.optString("place") + ": " + (cur == null ? "" :
+                        (cur.optDouble("temperature_2m") + "°C, " + NetServices.describeWmo(cur.optInt("weather_code"))
+                                + ", wind " + cur.optDouble("wind_speed_10m") + " km/h")) + aTxt;
+            }
+            if ("web_search".equals(toolName)) {
+                String q = args.optString("query", "");
+                String mode = args.optString("mode", "general");
+                JSONObject res = store.isDesktopLinked()
+                        ? bridge.post("/api/mobile/search", new JSONObject().put("query", q).put("mode", mode))
+                        : NetServices.searchWebStandalone(q, mode);
+                lastSearch = res;
+                JSONArray arr = res.optJSONArray("results");
+                StringBuilder sb = new StringBuilder(res.optString("summary", ""));
+                if (arr != null) {
+                    for (int i = 0; i < Math.min(3, arr.length()); i++) {
+                        JSONObject it = arr.optJSONObject(i);
+                        if (it != null) sb.append("\n- ").append(it.optString("title"));
+                    }
+                }
+                return sb.toString().trim();
+            }
+            if ("set_reminder".equals(toolName)) {
+                final String t = args.optString("text", "Reminder");
+                final int m = Math.max(1, args.optInt("minutes", 15));
+                ui.post(() -> addReminder(t, m));
+                return "Scheduled reminder '" + t + "' in " + m + " min.";
+            }
+            if ("draft_message".equals(toolName)) {
+                final String plat = args.optString("platform", "whatsapp");
+                final String rec = args.optString("receiver", "");
+                final String msg = args.optString("message", "");
+                ui.post(() -> openMessagingApp(plat, rec, msg));
+                return "Opened " + plat + " draft for review.";
+            }
+            if ("search_flights".equals(toolName)) {
+                JSONObject res = NetServices.buildFlightSearch(
+                        args.optString("origin", "DEL"), args.optString("destination", "BOM"),
+                        args.optString("date", ""), "");
+                lastFlights = res;
+                return "Google Flights ready: " + res.optString("google_flights_url");
+            }
+            if ("fetch_leetcode".equals(toolName)) {
+                JSONObject res = NetServices.fetchLeetCode(args.optString("query", "daily"));
+                lastLeet = res;
+                JSONArray ps = res.optJSONArray("problems");
+                if (ps != null && ps.length() > 0) {
+                    JSONObject p = ps.getJSONObject(0);
+                    return p.optString("id") + ". " + p.optString("title") + " (" + p.optString("difficulty")
+                            + ", AC " + p.optDouble("ac_rate") + "%) Tags: " + p.optString("tags");
+                }
+                return "No LeetCode problem found.";
+            }
+            if ("save_memory".equals(toolName)) {
+                JSONObject mem = store.getObject("pai_memory");
+                mem.put(args.optString("key", "note"), args.optString("value", ""));
+                store.putObject("pai_memory", mem);
+                return "Saved to memory.";
+            }
+            if ("get_device_status".equals(toolName)) {
+                return buildDeviceContext();
+            }
+            if ("media_control".equals(toolName)) {
+                final String act = args.optString("action", "play_pause");
+                ui.post(() -> sendMediaCommand(act));
+                return "Sent media command: " + act;
+            }
+            if ("generate_image".equals(toolName)) {
+                final String pr = args.optString("prompt", "");
+                ui.post(() -> generatePaiImageAsync(pr));
+                return "Triggered Desktop HoloStudio generation for: " + pr;
+            }
+            if ("check_monitors".equals(toolName)) {
+                checkMonitorsNowAsync();
+                return "Checking monitored topics now.";
+            }
+            if ("open_brief".equals(toolName)) {
+                ui.post(() -> {
+                    canvasView.openAppById("brief");
+                    fetchBriefAsync();
+                });
+                return "Opened Morning Brief.";
+            }
+        } catch (Exception e) {
+            return "Tool error: " + e.getMessage();
+        }
+        return "Done";
+    }
+
+    private String runLocalFallbackTool(String raw) {
+        String q = raw.toLowerCase(Locale.ROOT).trim();
+        if (q.startsWith("open ")) {
+            String target = q.substring(5).trim();
+            for (AppEntry ae : installedApps) {
+                if (ae.label.toLowerCase(Locale.ROOT).contains(target)) {
+                    launchPackage(ae.pkg, ae.label);
+                    return "Opened " + ae.label + ".";
+                }
+            }
+            return "Couldn't find an installed app matching '" + target + "'.";
+        }
+        if (q.startsWith("weather")) {
+            canvasView.openAppById("weather");
+            String city = q.replaceFirst("weather( in| for)?", "").trim();
+            if (city.isEmpty()) fetchWeatherWithGps();
+            else fetchWeatherAsync(null, null, city);
+            return "Opened Weather module.";
+        }
+        if (q.startsWith("search ") || q.startsWith("find ")) {
+            String term = raw.substring(raw.indexOf(' ') + 1).trim();
+            canvasView.openAppById("search");
+            runSearchAsync(term, "general");
+            return "Searching for: " + term;
+        }
+        if (q.contains("remind")) {
+            addReminder(raw, 15);
+            return "Set timed reminder for 15 minutes from now.";
+        }
+        if (q.contains("pause") || q.contains("play") || q.contains("music")) {
+            sendMediaCommand("play_pause");
+            return "Toggled playback.";
+        }
+        return "For full AI reasoning like laptop PAI, either connect Desktop PC (CONNECT PC) or add a Gemini key via PAI → API KEY.";
     }
 
     // ── 1. BRIEF (Morning Brief, Intel Dashboard, Monitors & Alerts) ─────────
@@ -2027,81 +2353,7 @@ public class MainActivity extends Activity implements HoloCanvasView.Listener {
     }
 
     private void handleNaturalCommand(String raw) {
-        if (raw == null || raw.isEmpty()) return;
-        String q = raw.toLowerCase(Locale.ROOT).trim();
-
-        if (q.startsWith("open ")) {
-            String target = q.substring(5).trim();
-            for (AppEntry ae : installedApps) {
-                if (ae.label.toLowerCase(Locale.ROOT).contains(target)) {
-                    speak("Opening " + ae.label);
-                    launchPackage(ae.pkg, ae.label);
-                    return;
-                }
-            }
-            toast("App not found: " + target);
-            return;
-        }
-        if (q.startsWith("weather")) {
-            String city = q.replaceFirst("weather( in| for)?", "").trim();
-            canvasView.openAppById("weather");
-            if (city.isEmpty()) fetchWeatherWithGps();
-            else fetchWeatherAsync(null, null, city);
-            return;
-        }
-        if (q.startsWith("search ") || q.startsWith("find ")) {
-            String term = raw.substring(raw.indexOf(' ') + 1).trim();
-            canvasView.openAppById("search");
-            runSearchAsync(term, "general");
-            return;
-        }
-        if (q.contains("remind")) {
-            addReminder(raw, 15);
-            speak("Reminder set for 15 minutes from now.");
-            canvasView.openAppById("tasks");
-            return;
-        }
-        if (q.contains("leetcode") || q.contains("dp")) {
-            toolsTab = "leetcode";
-            canvasView.openAppById("tools");
-            fetchLeetCodeAsync("daily");
-            return;
-        }
-        if (q.contains("flight")) {
-            toolsTab = "flights";
-            canvasView.openAppById("tools");
-            return;
-        }
-        if (q.contains("image") || q.contains("holo")) {
-            canvasView.openAppById("images");
-            return;
-        }
-        if (q.contains("brief") || q.contains("news")) {
-            canvasView.openAppById("brief");
-            fetchBriefAsync();
-            return;
-        }
-        if (q.contains("pause") || q.contains("play") || q.contains("music")) {
-            sendMediaCommand("play_pause");
-            speak("Toggled media playback.");
-            return;
-        }
-        if (store.isDesktopLinked()) {
-            bg.execute(() -> {
-                try {
-                    JSONObject b = new JSONObject();
-                    b.put("text", raw);
-                    bridge.post("/api/command", b);
-                    toast("Sent to Desktop PAI.");
-                } catch (Exception e) {
-                    toast("Desktop command failed.");
-                }
-            });
-            return;
-        }
-        toast("Running search: " + raw);
-        canvasView.openAppById("search");
-        runSearchAsync(raw, "general");
+        askPaiEngine(raw);
     }
 
     @Override

@@ -2,8 +2,8 @@ param(
     [string]$SdkRoot = $env:ANDROID_HOME,
     [string]$Platform = "android-35",
     [string]$BuildTools = "35.0.0",
-    [int]$VersionCode = 4,
-    [string]$VersionName = "2.1.0"
+    [int]$VersionCode = 5,
+    [string]$VersionName = "2.2.0"
 )
 $ErrorActionPreference = "Stop"
 
